@@ -15,14 +15,52 @@ const messages: string[] = [
 	"Always try to be nice, but never fail to be kind.",
 ];
 
+// the Windows 10 ninja cats: a cat, a joiner, and what it's up to
+const ninjaCats = [
+	"\u{1F431}\u200D\u{1F464}", // ninja
+	"\u{1F431}\u200D\u{1F453}", // hipster
+	"\u{1F431}\u200D\u{1F680}", // astro
+	"\u{1F431}\u200D\u{1F409}", // dino
+	"\u{1F431}\u200D\u{1F4BB}", // hacker
+	"\u{1F431}\u200D\u{1F3CD}", // stunt
+];
+
 type FooterState = {
 	elapsed: string;
 	message: string;
+	cat: string;
 };
 
 function Footer(this: FC<{}, FooterState>) {
 	this.elapsed = `built on ${new Date(__BUILD_DATE__).toLocaleDateString()}`;
 	this.message = "<insert funny message here>";
+	this.cat = "\u{1F431}";
+
+	// a shuffled deck, dealt one at a time: every cat shows up once before
+	// any repeats, and a reshuffle never opens with the cat just dealt
+	let deck: string[] = [];
+	// the joined cats only exist in the bundled Windows emoji font; in any
+	// other (fallback) font they'd draw as a cat next to a second emoji
+	let ninjaFont = false;
+	const pickNinjaCat = () => {
+		if (!ninjaFont) {
+			return;
+		}
+		if (!deck.length) {
+			const last = this.cat;
+			deck = [...ninjaCats];
+			for (let i = deck.length - 1; i > 0; i--) {
+				const j = Math.floor(Math.random() * (i + 1));
+				[deck[i], deck[j]] = [deck[j], deck[i]];
+			}
+			if (deck[deck.length - 1] === last) {
+				// (cards are dealt off the end)
+				const j = Math.floor(Math.random() * (deck.length - 1));
+				[deck[deck.length - 1], deck[j]] = [deck[j], deck[deck.length - 1]];
+			}
+		}
+		this.cat = deck.pop()!;
+	};
 
 	const pickNewSplashMessage = () => {
 		const old = this.message;
@@ -49,6 +87,12 @@ function Footer(this: FC<{}, FooterState>) {
 		}
 
 		this.message = messages[Math.floor(Math.random() * messages.length)];
+		document.fonts
+			.load("1em SegoeEmoji", "\u{1F431}")
+			.then((faces) => {
+				ninjaFont = faces.some((f) => f.status === "loaded");
+			})
+			.catch(() => {});
 		updateElapsed();
 		this.root
 			?.querySelector(".neko-toggle")
@@ -82,8 +126,9 @@ function Footer(this: FC<{}, FooterState>) {
 						aria-label="a cat to chase the pointer"
 						title="neko"
 						on:click={toggleCat}
+						on:pointerenter={pickNinjaCat}
 					>
-						🐱
+						{use(this.cat)}
 					</button>
 				</span>
 			</subt>
@@ -150,7 +195,16 @@ Footer.style = css`
 		filter: grayscale(1);
 		transition:
 			opacity 0.15s,
-			filter 0.15s;
+			filter 0.15s,
+			transform 0.3s cubic-bezier(0.34, 1.8, 0.64, 1);
+	}
+
+	.neko-toggle:hover {
+		transform: scale(1.3);
+	}
+
+	.neko-toggle:active {
+		transform: scale(1.6);
 	}
 
 	.neko-toggle:hover,
