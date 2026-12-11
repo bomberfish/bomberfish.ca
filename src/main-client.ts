@@ -6,6 +6,7 @@ import { startWeather } from "./lib/weather/index";
 import { startPageBg } from "./lib/pageBg";
 import { startAccent } from "./lib/accent";
 import { metroReady, startMetro } from "metro-dreamland";
+import { startProjectTiles } from "./lib/projectTiles";
 
 startAccent();
 // before hydrating: its popstate listener has to be ahead of the router's
@@ -38,4 +39,5 @@ startPageBg();
 startWeather();
 startSky();
 startRain();
+startProjectTiles();
 metroReady();

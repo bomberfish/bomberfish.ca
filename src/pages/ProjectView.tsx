@@ -48,6 +48,17 @@ function ProjectView(this: FC<{ project: ProjectCardDetails }>) {
 						<p class="project-meta">
 							{years}
 							{project.featured ? <span> · featured</span> : false}
+							{project.agentDriven ? (
+								<span>
+									{" · "}
+									<span class="agent-indicator">
+										<span class="material-symbols">smart_toy</span>
+										Agent-driven
+									</span>
+								</span>
+							) : (
+								false
+							)}
 						</p>
 						<p class="project-desc">{project.largeDesc}</p>
 					</PageHeader>

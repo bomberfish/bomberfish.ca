@@ -1,3 +1,7 @@
+// A Metro icon name (scripts/icon-font) and one of metro-dreamland's tile
+// colours ("cobalt", "teal", ...: "colours" in its metro.css)
+export type ProjectGlyph = { icon: string; color: string };
+
 export class ProjectCardDetails {
 	assetName: string | undefined;
 	title: string;
@@ -10,6 +14,9 @@ export class ProjectCardDetails {
 	featured?: boolean;
 	featuredPosition?: number | undefined;
 	lastPathComponent: string;
+	agentDriven: boolean;
+	/** Its icon view: a glyph on a tile colour (every project has one) */
+	glyph: ProjectGlyph;
 
 	constructor(
 		assetName: string | undefined,
@@ -22,7 +29,9 @@ export class ProjectCardDetails {
 		hasHighRes: boolean = false,
 		featured?: boolean,
 		featuredPosition?: number | undefined,
-		lastPathComponent?: string
+		lastPathComponent?: string,
+		agentDriven: boolean = false,
+		glyph: ProjectGlyph = { icon: "code", color: "steel" }
 	) {
 		this.assetName = assetName;
 		this.title = title;
@@ -40,6 +49,8 @@ export class ProjectCardDetails {
 				.toLowerCase()
 				.replace(/\s+/g, "-")
 				.replace(/[^\w-]/g, "");
+		this.agentDriven = agentDriven;
+		this.glyph = glyph;
 	}
 
 	/**
@@ -65,6 +76,204 @@ export class ProjectCardDetails {
 
 export const projects = [
 	new ProjectCardDetails(
+		"celeste-vita.jpg",
+		"celeste-vita",
+		"Port of Celeste to the PS Vita",
+		"A homebrew port of Celeste 1.4 to the PlayStation Vita, built only with the open vitasdk toolchain. It runs the game's original .NET assemblies on a port of the Mono runtime to the Vita, with a new FNA3D graphics driver written directly against the Vita's GXM API. It's playable on retail hardware, though the densest rooms still run well below 30 fps. The repository contains no game code or assets: you supply your own copy of Celeste, and it converts the assets on the Vita the first time it runs.",
+		2026,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/celeste-vita",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "landscape", color: "red" }
+	),
+	new ProjectCardDetails(
+		"vortex.webp",
+		"vortex",
+		"Desktop viewer for the AT Protocol firehose",
+		"vortex is a desktop app for watching Bluesky and the AT Protocol network live, written in Rust with GPUI. It reads Jetstream, the raw relay firehose, Spacedust's backlinks, and the PLC directory as one event stream, filters it with a query language compiled to a fast matcher, and can inspect any account or record in detail.",
+		2026,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/vortex",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "cyclone", color: "cyan" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"metro-dreamland",
+		"Metro component library for dreamland.js",
+		"metro-dreamland is a component library that recreates the Metro design language of Windows Phone 7/8 and Windows 8 for dreamland.js, including pivots, panoramas, live tiles, and their animations. Measurements and timings follow Microsoft's own SDK resources and control templates wherever possible. It started as part of this website, which still uses it.",
+		2026,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/metro-dreamland",
+				icon: "code",
+			},
+			{
+				name: "Showcase",
+				url: "https://github.com/bomberfish/metro-dreamland-showcase",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "tiles", color: "cobalt" }
+	),
+	new ProjectCardDetails(
+		"metalgldrv.jpg",
+		"metalgldrv",
+		"OpenGL 4.6 driver written on Metal 4",
+		"metalgldrv is an OpenGL 4.6 driver for Apple platforms on top of Metal 4, with its own GLSL to Metal Shading Language compiler and no Mesa code. It passes the public Khronos OpenGL 4.6 conformance tests with no failures, and runs Minecraft: Java Edition (including shader packs) on macOS and iPadOS, as well as Windows OpenGL games like DOOM (2016) through CrossOver, which otherwise can't go past Apple's OpenGL 4.1.",
+		2026,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/metalgldrv",
+				icon: "code",
+			},
+			{
+				name: "Demo Video",
+				url: "https://www.youtube.com/watch?v=2mmQ1auv8GU",
+				icon: "play_circle",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "memory", color: "steel" }
+	),
+	new ProjectCardDetails(
+		"metal189.webp",
+		"metal189",
+		"Native Metal renderer for Minecraft 1.8.9",
+		"metal189 is a Forge mod that replaces Minecraft 1.8.9's OpenGL renderer on macOS with a native Metal engine. Its baseline renderer matches vanilla's output exactly at over ten times the frame rate of Apple's OpenGL driver in my testing, and it also has an optional deferred PBR shader pipeline and hardware ray-traced shadows, reflections, and global illumination on newer Apple silicon. It's meant as an OptiFine replacement for Macs.",
+		2026,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/metal189",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "deployed_code", color: "green" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"Glasstodon",
+		"Mastodon client for Google Glass",
+		"Glasstodon is a Mastodon client for Google Glass Explorer Edition, written in Java with the Glass Development Kit. You sign in by scanning a QR code from its companion website with Glass's camera, and your timeline shows up as Glass cards with infinite scroll.",
+		2026,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/Glasstodon",
+				icon: "code",
+			},
+			{
+				name: "Website",
+				url: "https://glasstodon.bomberfish.ca",
+				icon: "globe",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "visibility", color: "violet" }
+	),
+	new ProjectCardDetails(
+		"coal-alarm.webp",
+		"Coal Alarm!",
+		"Entry for Hack Club Campfire",
+		"A maze/puzzle game where you play as a coal miner trying to get coal out from underground while avoiding the tuff mangos. Built with Raylib and compiled to WebAssembly with Emscripten, for Hack Club's Campfire game jam, where it won first place.",
+		2026,
+		2026,
+		[
+			{
+				name: "Play on itch.io",
+				url: "https://bomberfish.itch.io/coal-alarm",
+				icon: "stadia_controller",
+			},
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/coal-alarm",
+				icon: "code",
+			},
+			{
+				name: "About Campfire",
+				url: "https://campfire.hackclub.com/",
+				icon: "info",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "alarm", color: "brown" }
+	),
+	new ProjectCardDetails(
+		"tar.webp",
+		"tar",
+		"Mastodon web client for e-ink devices",
+		"tar is a lightweight Mastodon web client optimized for e-ink screens, aimed at Kindles on current firmware. It's built with dreamland.js and keeps to plain black and white so it stays readable on a slow-refreshing display. It has the home, local, and federated timelines, notifications, profiles, and bookmarks. It's still experimental: posting and viewing replies haven't been added yet.",
+		2026,
+		2026,
+		[
+			{
+				name: "Try it out",
+				url: "https://tar.bomberfish.ca",
+				icon: "globe",
+			},
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/tar",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "menu_book", color: "taupe" }
+	),
+	new ProjectCardDetails(
 		"webshot.jpg",
 		"Webshot",
 		"Port of OneShot to WebAssembly",
@@ -82,7 +291,65 @@ export const projects = [
 				url: "https://oneshot.r58playz.dev",
 				icon: "stadia_controller",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "lightbulb", color: "mauve" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"browser.js",
+		"Tab and UI work on Puter's web browser",
+		"browser.js is Puter's highly configurable browser environment for the web. During my time at Puter I mostly worked on its interface: I added vertical tabs, with a Chromium-style hybrid sidebar, an Arc-style fully vertical mode with the address bar in the sidebar, and the option to put the tab bar on either side, along with pinned tabs, reworked tab hover cards and animations, theming, and keyboard accessibility. I'm also working on letting the hybrid sidebar collapse to a strip of favicons that expands over the page on hover.",
+		2025,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/HeyPuter/browser.js",
+				icon: "code",
+			},
+			{
+				name: "Try it out",
+				url: "https://puter.com/app/browser",
+				icon: "globe",
+			},
+			{
+				name: "Tab Layouts Video",
+				url: "https://youtu.be/8yHV8iwGfuI",
+				icon: "play_circle",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "public", color: "teal" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"Pachyderm",
+		"Native Mastodon client for iOS",
+		"Pachyderm is a Mastodon client for iOS written in SwiftUI, with no third-party dependencies. It has a home timeline with streaming updates, notifications with unread tracking, a compose view, and its own emoji and post markup parsing.",
+		2025,
+		2026,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/Pachyderm",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "forum", color: "indigo" }
 	),
 	new ProjectCardDetails(
 		"steed.jpg",
@@ -105,8 +372,15 @@ export const projects = [
 			{
 				name: "About Daydream",
 				url: "https://daydream.hackclub.com/",
+				icon: "info",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "chess_knight", color: "olive" }
 	),
 	new ProjectCardDetails(
 		"pspleste.jpg",
@@ -121,7 +395,13 @@ export const projects = [
 				url: "https://github.com/BomberFish/PSPleste",
 				icon: "code",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "mountain_flag", color: "violet" }
 	),
 	new ProjectCardDetails(
 		"ffmpreg.jpg",
@@ -136,7 +416,13 @@ export const projects = [
 				url: "https://github.com/BomberFish/FFmpreg",
 				icon: "code",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "movie", color: "emerald" }
 	),
 	new ProjectCardDetails(
 		"converge.jpg",
@@ -151,7 +437,13 @@ export const projects = [
 				url: "https://github.com/BomberFish/Converge",
 				icon: "code",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "wine_bar", color: "crimson" }
 	),
 	new ProjectCardDetails(
 		"transcribe.jpg",
@@ -170,7 +462,13 @@ export const projects = [
 				url: "https://github.com/BomberFish/Transcribe",
 				icon: "code",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "queue_music", color: "magenta" }
 	),
 	new ProjectCardDetails(
 		"pollux.jpg",
@@ -185,13 +483,19 @@ export const projects = [
 				url: "https://github.com/BomberFish/Pollux",
 				icon: "code",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "extension", color: "cobalt" }
 	),
 	new ProjectCardDetails(
 		"mergeflow.jpg",
 		"MergeFlow",
 		"Gemini-powered Git merge conflict resolution",
-		"In 2025, me and a small team created MergeFlow, a smart Git merge conflict resolution tool powered by Gemini. Based on the conflict markers in the code, it automatically resolves merge conflicts, making development workflows faster and more efficient. The program was created for Hack Canada 2025.",
+		"In early 2025, me and a small team created MergeFlow, a smart Git merge conflict resolution tool powered by Gemini. Based on the conflict markers in the code, it automatically resolves merge conflicts, making development workflows faster and more efficient. The program was created for Hack Canada 2025.",
 		2025,
 		2025,
 		[
@@ -205,7 +509,13 @@ export const projects = [
 				url: "https://www.youtube.com/watch?v=EkSgNgF8pcU",
 				icon: "play_circle",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "merge", color: "teal" }
 	),
 	new ProjectCardDetails(
 		"voltaire.jpg",
@@ -225,7 +535,13 @@ export const projects = [
 				url: "https://youtube.com/watch?v=MipHd-EP9ok",
 				icon: "play_circle",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "lightning_bolt", color: "orange" }
 	),
 	new ProjectCardDetails(
 		"fez.jpg",
@@ -245,7 +561,13 @@ export const projects = [
 				url: "https://fez.bomberfish.ca",
 				icon: "stadia_controller",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "3d_rotation", color: "red" }
 	),
 	new ProjectCardDetails(
 		"mammut.jpg",
@@ -259,7 +581,34 @@ export const projects = [
 				name: "Try it out",
 				url: "https://mammut.bomberfish.ca",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "alternate_email", color: "cyan" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"kdoom",
+		"DOOM for the Amazon Kindle",
+		"kdoom is a port of DOOM to jailbroken Amazon Kindles, based on fbDOOM and using FBInk to draw to the e-ink display. I worked out which e-ink waveform to draw the game with, added touch controls, and packaged it as a KUAL extension, with builds for both older soft-float and newer hard-float firmware.",
+		2024,
+		2024,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/kdoom",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "skull", color: "crimson" }
 	),
 	new ProjectCardDetails(
 		"qs.jpg",
@@ -278,7 +627,13 @@ export const projects = [
 				url: "https://twitter.com/QuickSigniOS",
 				icon: "alternate_email",
 			},
-		]
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "signature", color: "violet" }
 	),
 	new ProjectCardDetails(
 		"celeste.jpg",
@@ -311,7 +666,10 @@ export const projects = [
 		],
 		false,
 		true,
-		0
+		0,
+		undefined,
+		false,
+		{ icon: "filter_hdr", color: "magenta" }
 	),
 	new ProjectCardDetails(
 		"anura.jpg",
@@ -324,11 +682,15 @@ export const projects = [
 			{
 				name: "Use Anura",
 				url: "https://anura.pro",
+				icon: "globe",
 			},
 		],
 		true,
 		true,
-		4
+		4,
+		undefined,
+		false,
+		{ icon: "desktop_windows", color: "indigo" }
 	),
 	new ProjectCardDetails(
 		"mandelapro.jpg",
@@ -338,7 +700,12 @@ export const projects = [
 		2024,
 		2024,
 		[],
-		true
+		true,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "auto_fix_high", color: "mauve" }
 	),
 	new ProjectCardDetails(
 		"SSC2024_Social_Static_16x9.jpg",
@@ -350,7 +717,10 @@ export const projects = [
 		[],
 		true,
 		true,
-		3
+		3,
+		undefined,
+		false,
+		{ icon: "trophy", color: "orange" }
 	),
 	new ProjectCardDetails(
 		"dssos.jpg",
@@ -365,7 +735,59 @@ export const projects = [
 				url: "https://bomberfish.ca/dssOS/",
 			},
 		],
-		true
+		true,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "terminal", color: "green" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"SwiftTop",
+		"Task manager for iOS, written in SwiftUI",
+		"SwiftTop is a task manager for iOS (and, experimentally, macOS) written in SwiftUI and inspired by CocoaTop. It lists and kills processes, shows details like the app bundle a process belongs to and its loaded dylibs, and displays system resource usage. It's distributed through TrollStore.",
+		2023,
+		2024,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/SwiftTop",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "speed_high", color: "orange" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"Infrared",
+		"Web proxy running on Cloudflare Workers",
+		"Infrared is a web proxy that runs on Cloudflare Workers, implementing the TompHTTP Bare Server standard so that standard proxy frontends like Ultraviolet can use it. It followed Superposition, an earlier proof-of-concept of mine, and I wrote about building both on my blog.",
+		2023,
+		2023,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/Infrared",
+				icon: "code",
+			},
+			{
+				name: "Writeup",
+				url: "https://bomberfish.ca/blog/cf-workers-proxy-part-2",
+				icon: "article",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "cloud", color: "red" }
 	),
 	new ProjectCardDetails(
 		"picasso.jpg",
@@ -388,7 +810,10 @@ export const projects = [
 		],
 		true,
 		true,
-		1
+		1,
+		undefined,
+		false,
+		{ icon: "palette", color: "cobalt" }
 	),
 	new ProjectCardDetails(
 		"appcommander.jpg",
@@ -409,7 +834,79 @@ export const projects = [
 				icon: "code",
 			},
 		],
-		true
+		true,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "apps", color: "steel" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"Whitelist",
+		"Removes the enterprise app blacklist on iOS",
+		"Whitelist was an iOS app for iOS 15.0-16.1.2 that used the MacDirtyCow vulnerability to clear the system's blacklist of revoked enterprise certificates, so that blocked enterprise-signed apps would open again. Its releases were downloaded over 37,000 times, and I later brought the same tool into Cowabunga.",
+		2023,
+		2023,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/Whitelist",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "lock_open", color: "emerald" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"ControlConfig",
+		"Control Center customization for iOS",
+		"ControlConfig is an iOS app for changing what Control Center modules do and how they look, using the MacDirtyCow vulnerability. I co-developed it with f1shy-dev in early 2023, working mainly on the interface, including the app picker and module context menus.",
+		2023,
+		2023,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/f1shy-dev/ControlConfig",
+				icon: "code",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "settings", color: "cyan" }
+	),
+	new ProjectCardDetails(
+		undefined,
+		"Mandela",
+		"My first iOS customization app",
+		"Mandela was my first iOS customization app, built in early 2023 on the MacDirtyCow vulnerability for iOS versions below 16.2, with no jailbreak required. It could change the carrier name, screen resolution, device type, and displayed software version, among other tweaks.",
+		2023,
+		2023,
+		[
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/Mandela-Legacy",
+				icon: "code",
+			},
+			{
+				name: "Website",
+				url: "https://mandela.bomberfish.ca",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "brush", color: "magenta" }
 	),
 	new ProjectCardDetails(
 		"cowabunga.jpg",
@@ -436,6 +933,9 @@ export const projects = [
 		],
 		true,
 		true,
-		5
+		5,
+		undefined,
+		false,
+		{ icon: "surfing", color: "teal" }
 	),
 ];

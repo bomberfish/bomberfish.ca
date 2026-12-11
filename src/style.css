@@ -4249,13 +4249,81 @@ cap subt:not(:has(.material-symbols)) {
 	margin-top: 1rem;
 }
 
-/* the back of a project tile: years up top, name and pitch at the bottom */
-.project-tile .tile-back {
+/* A project tile (src/components/ProjectTile.tsx) has two faces: the icon
+   view, its glyph on its own colour with what it is, and its picture. The
+   flip between them is src/lib/projectTiles.ts. */
+
+/* (the faces turn about either axis, so the back has to be ready to be
+   seen round either: projectTiles.ts sets data-axis before each turn) */
+.tile[data-project-flip] {
+	perspective: 80rem;
+	background: none;
+	box-shadow: none;
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+
+/* (the rim and its light are each face's, as on metro-dreamland's flip
+   tiles: on the tile itself they'd stay put while the faces went round) */
+[data-m-material="acrylic"] .tile[data-project-flip]::before {
+	content: none;
+}
+
+.tile[data-project-flip][data-axis="y"] .tile-back {
+	transform: rotateY(180deg);
+}
+
+.tile[data-project-flip][data-axis="y"].is-flipped .tile-flipper {
+	transform: rotateY(180deg);
+}
+
+/* ---- the icon view ----
+   Windows Phone 8's iconic tile: on a wide tile the glyph on the left and
+   the words beside it; on a square one the glyph above the words; on a
+   small one the glyph and the name, as an app's. Behind it all, the same
+   glyph again, huge and faint, cut off by the tile's corner. It goes by
+   its own size, not the tile's class (one tile is wide on a big screen and
+   square on a phone): a size container. */
+.project-iconic {
+	position: absolute;
+	inset: 0;
+	display: block;
+	/* (its own clip: a tile with no picture is the icon view alone, and
+	   neither it nor any tile clips, which would flatten the flip's 3D) */
+	overflow: hidden;
+	container: iconic / size;
+}
+
+.project-iconic-body {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	grid-template:
+		"glyph info" 1fr
+		"glyph year" auto / auto minmax(0, 1fr);
+	align-items: end;
+	column-gap: 0.95rem;
+	padding: 0.65rem 0.75rem 0.6rem;
+}
+
+.project-iconic .project-glyph {
+	grid-area: glyph;
+	align-self: center;
+	font-size: 3.25rem;
+	margin-left: 0.2rem;
+}
+
+.project-info {
+	grid-area: info;
 	display: flex;
 	flex-direction: column;
-	justify-content: flex-end;
-	gap: 0.15rem;
-	padding: 0.55rem 0.7rem 0.6rem;
+	gap: 0.2rem;
+	min-width: 0;
+}
+
+.project-iconic .project-year {
+	grid-area: year;
+	margin-top: 0.35rem;
 }
 
 .project-year {
@@ -4263,19 +4331,20 @@ cap subt:not(:has(.material-symbols)) {
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 0.1rem 0.6rem;
-	margin-bottom: auto;
 	font-size: 0.75rem;
 	font-weight: 600;
-	color: var(--subtext0);
+	color: var(--subtext1);
 }
 
-.featured-indicator {
+.featured-indicator,
+.agent-indicator {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.2rem;
 }
 
-.featured-indicator .material-symbols {
+.featured-indicator .material-symbols,
+.agent-indicator .material-symbols {
 	font-size: 1rem;
 }
 
@@ -4285,35 +4354,310 @@ cap subt:not(:has(.material-symbols)) {
 	font-weight: 350;
 	line-height: 1.1;
 	letter-spacing: -0.01em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .project-description {
 	display: -webkit-box;
-	-webkit-line-clamp: 3;
+	-webkit-line-clamp: 2;
 	-webkit-box-orient: vertical;
 	overflow: hidden;
-	font-size: 0.85rem;
+	font-size: 0.8125rem;
 	line-height: 1.25;
 	color: var(--subtext0);
 }
 
-.project-tile.large .project-title {
-	font-size: 2.1rem;
-	font-weight: 300;
-	letter-spacing: -0.02em;
+/* the big faint one: the glyph's own letters again, set in the icon font
+   (data-glyph, from the tile) */
+.project-iconic::before {
+	content: attr(data-glyph);
+	/* (and nothing for a screen reader, which would read the name out as
+	   part of the link's) */
+	content: attr(data-glyph) / "";
+	position: absolute;
+	right: -0.12em;
+	bottom: -0.22em;
+	font-family: "Metro Symbols";
+	font-feature-settings: "liga";
+	font-size: 9rem;
+	line-height: 1;
+	white-space: nowrap;
+	color: rgba(var(--ink), 0.12);
+	pointer-events: none;
+	transition: transform 600ms cubic-bezier(0.1, 0.9, 0.2, 1);
 }
 
-.project-tile.large .project-description {
-	font-size: 1rem;
-	max-width: 30rem;
+@media (hover: hover) {
+	.project-tile:hover .project-iconic::before {
+		transform: translate3d(-0.35rem, -0.25rem, 0) rotate(-4deg);
+	}
 }
 
-.project-tile.small .project-title {
-	font-size: 1rem;
+/* big enough for more: a featured tile, 4 x 2 */
+@container iconic (min-width: 30rem) and (min-height: 14rem) {
+	.project-iconic-body {
+		column-gap: 1.6rem;
+		padding: 1.1rem 1.25rem 1rem;
+	}
+
+	.project-iconic .project-glyph {
+		font-size: 6.5rem;
+		margin-left: 0.6rem;
+	}
+
+	.project-iconic .project-title {
+		font-size: 2.1rem;
+		font-weight: 300;
+		letter-spacing: -0.02em;
+	}
+
+	.project-iconic .project-description {
+		-webkit-line-clamp: 3;
+		font-size: 1rem;
+		max-width: 30rem;
+	}
+
+	.project-iconic::before {
+		font-size: 18rem;
+	}
+}
+
+/* square (a phone's 2 x 2, the home page's 2 x 2): glyph on top */
+@container iconic (max-aspect-ratio: 3 / 2) {
+	.project-iconic-body {
+		grid-template:
+			"glyph" 1fr
+			"info" auto
+			"year" auto / minmax(0, 1fr);
+		padding: 0.6rem 0.65rem 0.55rem;
+	}
+
+	.project-iconic .project-glyph {
+		align-self: center;
+		justify-self: center;
+		margin: 0.4rem 0 0;
+		font-size: 3rem;
+	}
+
+	.project-iconic .project-title {
+		font-size: 1.1rem;
+	}
+
+	.project-iconic .project-description {
+		display: none;
+	}
+
+	.project-iconic::before {
+		font-size: 7rem;
+	}
+}
+
+/* too short for the pitch beside the name */
+@container iconic (max-height: 8rem) {
+	.project-iconic .project-description {
+		-webkit-line-clamp: 1;
+	}
+}
+
+/* the home page's 1 x 1: an app tile, the glyph and the name */
+.project-tile.small .project-iconic-body {
+	display: block;
+	padding: 0;
+}
+
+.project-tile.small .project-iconic .project-glyph {
+	position: absolute;
+	inset: 0 0 1.1rem;
+	display: grid;
+	place-items: center;
+	margin: 0;
+	font-size: 2.5rem;
 }
 
 .project-tile.small .tile-label {
 	font-size: 0.75rem;
+}
+
+.project-tile.small .project-iconic::before {
+	content: none;
+}
+
+/* ---- the picture ---- */
+.project-picture .tile-image img {
+	transform-origin: 50% 40%;
+}
+
+.project-picture .tile-label {
+	font-family: var(--font-display);
+}
+
+/* A featured tile rests on its picture, so that face has to say what it
+   is: the name large and light over the foot of the picture, the way a
+   Metro hub's title sits on its photo, and under it a line of small caps:
+   its icon, its years and its pitch. They sit on a shade that fades up
+   into the picture rather than a strip. Sized to the face (a size
+   container): by its height, but never so wide for a square one that a
+   long name won't fit in two lines. */
+.picture-first .project-picture {
+	container-type: size;
+}
+
+.picture-first .project-picture .tile-image ~ .project-caption {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	padding: 4.5rem 1.1rem 0.9rem;
+	background: linear-gradient(
+		to top,
+		hsla(var(--core-hsl), 0.88),
+		hsla(var(--core-hsl), 0.6) 55%,
+		hsla(var(--core-hsl), 0)
+	);
+	white-space: normal;
+	text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
+}
+
+.project-caption-title {
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	font-family: var(--font-display);
+	font-size: clamp(1.4rem, min(12cqh, 9cqw), 2.6rem);
+	font-weight: 300;
+	line-height: 1.05;
+	letter-spacing: -0.02em;
+}
+
+.project-caption-meta {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	min-width: 0;
+	font-size: 0.8125rem;
+	line-height: 1.2;
+	color: var(--subtext0);
+}
+
+.project-caption-meta .material-symbols {
+	flex: none;
+	font-size: 1.15rem;
+	color: var(--text);
+}
+
+.project-caption-years {
+	flex: none;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.project-caption-blurb {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.project-caption-blurb::before {
+	content: "·";
+	margin-right: 0.5rem;
+}
+
+/* and its icon view says more than the others': the write-up, as much as
+   the tile has room for, and the links the project page has */
+.project-more {
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	margin-top: 0.35rem;
+	font-size: 0.8125rem;
+	line-height: 1.35;
+	color: var(--subtext1);
+}
+
+.project-links {
+	grid-area: links;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.3rem 0.4rem;
+	margin-top: 0.5rem;
+	min-width: 0;
+}
+
+.project-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.15rem 0.5rem 0.2rem 0.4rem;
+	border: 2px solid rgba(var(--ink), 0.55);
+	font-size: 0.75rem;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.project-link .material-symbols {
+	font-size: 0.95rem;
+}
+
+.picture-first .project-iconic-body {
+	grid-template:
+		"glyph info" 1fr
+		"glyph links" auto
+		"glyph year" auto / auto minmax(0, 1fr);
+}
+
+/* (the pitch is the caption's on the picture side; here the write-up
+   follows the name, so the pitch goes up under it as a subtitle) */
+.picture-first .project-iconic .project-info {
+	align-self: start;
+}
+
+/* on a square featured tile there's room for the write-up, not the links */
+@container iconic (max-aspect-ratio: 3 / 2) {
+	.picture-first .project-iconic-body {
+		grid-template:
+			"glyph" auto
+			"info" 1fr
+			"year" auto / minmax(0, 1fr);
+	}
+
+	.picture-first .project-iconic .project-glyph {
+		justify-self: start;
+		margin: 0.1rem 0 0.5rem;
+		font-size: 2.75rem;
+	}
+
+	.picture-first .project-iconic .project-description {
+		display: -webkit-box;
+		-webkit-line-clamp: 1;
+	}
+
+	.picture-first .project-more {
+		-webkit-line-clamp: 4;
+	}
+
+	.picture-first .project-links {
+		display: none;
+	}
+}
+
+/* a phone's featured tile: shorter, so less of the write-up */
+@container iconic (max-height: 15rem) {
+	.picture-first .project-more {
+		-webkit-line-clamp: 2;
+	}
+}
+
+/* a big one has room for more of it */
+@container iconic (min-width: 30rem) and (min-height: 17rem) {
+	.picture-first .project-more {
+		-webkit-line-clamp: 4;
+		max-width: 34rem;
+		font-size: 0.875rem;
+	}
 }
 
 /* ---- one project ---- */
