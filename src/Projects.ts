@@ -329,6 +329,31 @@ export const projects = [
 		undefined,
 		false,
 		{ icon: "public", color: "teal" }
+  ),
+  new ProjectCardDetails(
+		"qs.jpg",
+		"QuickSign",
+		"iOS Sideloading App",
+		"In late 2024 I joined the development team of QuickSign, an app to sign sideloaded iOS apps. Development was paused for the second half of 2025 due to various App Store policy changes, but resumed in early 2026 due to a renewed need for sideloading solutions.",
+		2024,
+		2026,
+		[
+			{
+				name: "Website",
+				url: "https://quicksignteam.github.io",
+			},
+			{
+				name: "Official Twitter",
+				url: "https://twitter.com/QuickSigniOS",
+				icon: "alternate_email",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ icon: "signature", color: "violet" }
 	),
 	new ProjectCardDetails(
 		undefined,
@@ -609,31 +634,6 @@ export const projects = [
 		undefined,
 		false,
 		{ icon: "skull", color: "crimson" }
-	),
-	new ProjectCardDetails(
-		"qs.jpg",
-		"QuickSign",
-		"iOS Sideloading App",
-		"In late 2024 I joined the development team of QuickSign, an app to sign sideloaded iOS apps. Development was paused for the second half of 2025 due to various App Store policy changes, but resumed in early 2026 due to a renewed need for sideloading solutions.",
-		2024,
-		2026,
-		[
-			{
-				name: "Website",
-				url: "https://quicksignteam.github.io",
-			},
-			{
-				name: "Official Twitter",
-				url: "https://twitter.com/QuickSigniOS",
-				icon: "alternate_email",
-			},
-		],
-		false,
-		undefined,
-		undefined,
-		undefined,
-		false,
-		{ icon: "signature", color: "violet" }
 	),
 	new ProjectCardDetails(
 		"celeste.jpg",
@@ -938,4 +938,4 @@ export const projects = [
 		false,
 		{ icon: "surfing", color: "teal" }
 	),
-];
+]
