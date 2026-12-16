@@ -26,7 +26,8 @@
 // picker (force(), below: kept on this device), or there's ?weather= in
 // the address and window.__weather("...") in the console. Words in any order:
 // a kind (clear, cloudy, overcast, fog, rain, drizzle, snow, mixed, ice,
-// hail, storm), light/heavy, a time (day, night, dawn, dusk), wind=N (km/h,
+// hail, storm), light/heavy, a time (day, night, dawn, dusk, or at=9:30
+// for that time by the clock), wind=N (km/h,
 // negative for the other way), any kinds of cloud by name (cumulus,
 // altocumulus, cirrostratus...), and moon=N (the percentage of it lit).
 // "live" goes back to the real thing.
@@ -690,9 +691,16 @@ function parse(spec: string): Override | null {
 	if (!words.length || words.includes("live")) return null;
 	const report: Partial<Report> = {};
 	let shift: number | null = null;
+	let minutes: number | null = null;
 	let named = false;
 	const wanted: (LowCloud | MidCloud | HighCloud)[] = [];
 	for (const word of words) {
+		// (at=9:30: that time by the clock in Waterloo, and it stays that time)
+		const clock = /^at=?(\d{1,2})(?::?(\d{2}))?$/.exec(word);
+		if (clock) {
+			minutes = (Number(clock[1]) % 24) * 60 + Math.min(59, Number(clock[2] ?? 0));
+			continue;
+		}
 		if ([...LOW_KINDS, ...MID_KINDS, ...HIGH_KINDS].includes(word as LowCloud)) {
 			wanted.push(word as LowCloud);
 			continue;
@@ -743,6 +751,7 @@ function parse(spec: string): Override | null {
 	return {
 		report: named || report.across != null || report.moon != null ? report : null,
 		shift,
+		minutes,
 	};
 }
 

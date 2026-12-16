@@ -358,6 +358,14 @@ html[data-backdrop="sky"] .sky-canvas {
 	opacity: 1;
 }
 
+/* A canvas that's new: a change of quality (a canvas is WebGL's or WebGPU's
+   for good, so going from one to the other is a new canvas, laid over the
+   old one), or WebGPU's first, which takes a moment to have anything in it.
+   It comes in once it has (sky.ts takes this off). */
+html .sky-canvas.is-coming {
+	opacity: 0;
+}
+
 /* The page's text is white, and some of it sits straight on the sky (the
    home page's columns, page headers, the about page). So the sky is kept
    deep enough to read white on, by day too: sky.ts draws a saturated blue

@@ -16,6 +16,13 @@
 // the device until it's put back to auto), and ?gpu=low, medium or high in
 // the address overrides both for that page load.
 //
+// What draws the sky depends on the quality. Low is WebGL, as it always
+// was. Medium and high are WebGPU (skyGpu.ts): medium falls back to WebGL
+// where there isn't any, and high is WebGPU's alone, so without it the
+// most there is is medium. The device is asked for here, once, when
+// something first wants it (webgpu()), and shared. ?webgpu=off in the
+// address does without it for that page load.
+//
 // What was decided and from what is logged to the console (at the debug
 // level, so it's under "Verbose" in Chrome's): the tier, the card as WebGL
 // names it, the benchmark's frame rate, and where the answer came from.
@@ -65,8 +72,126 @@ let asked: Quality | null = null; // the address's
 let known = false;
 let started = false;
 
-/** The quality to draw at, as far as is known yet. A "gpuquality" event on window says when it (or what it's made from) changes. */
-export const gpuQuality = () => asked ?? picked ?? quality;
+// ---------------------------------------------------------------------------
+// WebGPU: whether there is any, and the one device everything shares.
+// ---------------------------------------------------------------------------
+
+/**
+ * "maybe": the browser has it, and nobody's asked for a device yet (or
+ * it's on its way). "yes": there's a device. "no": there isn't going to be
+ * one, this visit.
+ */
+export type WebGpuState = "maybe" | "yes" | "no";
+
+let gpuState: WebGpuState | null = null; // (null: not looked yet)
+let device: GPUDevice | null = null;
+let asking: Promise<GPUDevice | null> | null = null;
+let losses = 0;
+
+declare global {
+	interface WindowEventMap {
+		/** The WebGPU device went away (a driver reset, the GPU process dying): whatever drew with it has to start again. */
+		webgpulost: Event;
+	}
+}
+
+/** Whether there's WebGPU to draw with, as far as is known. */
+export function webgpuState(): WebGpuState {
+	if (gpuState == null) {
+		gpuState = !import.meta.env.SSR && "gpu" in navigator && navigator.gpu ? "maybe" : "no";
+		// (?webgpu=off in the address: do without it for this page load, to
+		// see what a browser that hasn't got it gets)
+		if (gpuState === "maybe" && /^(off|no|0|false)$/.test(new URLSearchParams(location.search).get("webgpu") ?? "")) {
+			gpuState = "no";
+			console.debug("[gpu] webgpu: none (turned off in the address)");
+		}
+	}
+	return gpuState;
+}
+
+function noWebgpu(why: string, error?: unknown) {
+	const was = gpuQuality();
+	gpuState = "no";
+	device = null;
+	console.debug(`[gpu] webgpu: none (${why})`, error ?? "");
+	// (high needs it: whatever was being drawn at high is medium now)
+	if (gpuQuality() !== was) window.dispatchEvent(new Event("gpuquality"));
+}
+
+/** WebGPU turned out not to work, for whoever was drawing with it: do without for the rest of the visit. */
+export function webgpuFailed(why: string, error?: unknown) {
+	if (webgpuState() !== "no") noWebgpu(why, error);
+}
+
+/**
+ * The WebGPU device, asked for the first time this is called: null if
+ * there's none to be had. Not a software one (that's slower than WebGL),
+ * and not the discrete card of a laptop that has two: this is the
+ * background of a web page.
+ */
+export function webgpu(): Promise<GPUDevice | null> {
+	if (webgpuState() === "no") return Promise.resolve(null);
+	if (device) return Promise.resolve(device);
+	asking ??= (async () => {
+		try {
+			const adapter = await navigator.gpu.requestAdapter();
+			if (!adapter) {
+				noWebgpu("no adapter");
+				return null;
+			}
+			if (adapter.info?.isFallbackAdapter) {
+				noWebgpu("only a software adapter");
+				return null;
+			}
+			// (the timer's for knowing how long the sky takes to draw, so it
+			// can be drawn smaller if that's too long: skyGpu.ts)
+			const features: GPUFeatureName[] = [];
+			if (adapter.features.has("timestamp-query")) features.push("timestamp-query");
+			const made = await adapter.requestDevice({ requiredFeatures: features });
+			made.lost.then((info) => {
+				if (device !== made) return;
+				device = null;
+				asking = null;
+				if (info.reason === "destroyed") return;
+				// (once can be a driver update; over and over is a machine
+				// that can't keep one)
+				if (++losses > 2) noWebgpu("the device keeps being lost", info.message);
+				else console.debug("[gpu] webgpu: device lost", info.message);
+				window.dispatchEvent(new Event("webgpulost"));
+			});
+			device = made;
+			gpuState = "yes";
+			console.debug("[gpu] webgpu: ready", {
+				vendor: adapter.info?.vendor ?? "unknown",
+				architecture: adapter.info?.architecture ?? "unknown",
+				timer: features.length > 0,
+			});
+			return made;
+		} catch (error) {
+			noWebgpu("asking for a device failed", error);
+			return null;
+		} finally {
+			if (!device) asking = null;
+		}
+	})();
+	return asking;
+}
+
+// ---------------------------------------------------------------------------
+
+/** The quality that's wanted (the address's, the about page's, or the card's), whether or not it can be had. */
+export const gpuWanted = () => asked ?? picked ?? quality;
+
+/**
+ * The quality to draw at, as far as is known yet: what's wanted, or the
+ * nearest thing to it there is (high is medium without WebGPU). A
+ * "gpuquality" event on window says when it (or what it's made from)
+ * changes.
+ */
+export const gpuQuality = (): Quality => {
+	const want = gpuWanted();
+	return want === "high" && webgpuState() === "no" ? "medium" : want;
+};
 
 /** What the card itself was judged to be good for (see gpuKnown for whether that's in yet). */
 export const gpuDetected = () => quality;

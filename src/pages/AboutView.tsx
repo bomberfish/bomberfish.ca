@@ -47,7 +47,9 @@ import {
 	gpuKnown,
 	gpuPicked,
 	gpuQuality,
+	gpuWanted,
 	pickGpu,
+	webgpuState,
 	type Quality,
 } from "../lib/weather/gpu";
 import { airTint } from "../lib/weather/sky";
@@ -323,22 +325,26 @@ export function AboutView(this: FC) {
 	// How well the weather's drawn: as well as the graphics card was judged
 	// good for (auto), or a tier picked here. A slider of four stops.
 	const GPU_STOPS: (Quality | null)[] = [null, "low", "medium", "high"];
-	// what each does (LEVELS in sky.ts, PLENTY in rain.ts) and who it's for
-	// (the benchmark frame rates are gpu.ts's cut-offs)
+	// what each does (the levels in sky.ts, PLENTY in rain.ts) and who it's
+	// for (the benchmark frame rates are gpu.ts's cut-offs)
 	const GPU_NOTES: Record<Quality, string> = {
 		low:
-			"flat 2d clouds at 15fps and 40% resolution, with half the rain and snow. " +
-			"for old integrated graphics, budget phones and anything without a real gpu " +
-			"(under 30fps in the benchmark).",
+			"flat 2d clouds at 15fps and 40% resolution, drawn with webgl, with half the " +
+			"rain and snow. for old integrated graphics, budget phones and anything " +
+			"without a real gpu (under 30fps in the benchmark).",
 		medium:
-			"layered clouds with shaded edges at 24fps and half resolution, with three " +
-			"quarters of the rain and snow. for recent integrated graphics and mid-range " +
-			"phones (30 to 60fps in the benchmark).",
+			"layered clouds with shaded edges at 30fps and 75% resolution, drawn with " +
+			"webgpu (or with webgl, a little slower and coarser, in a browser that hasn't " +
+			"got it), with three quarters of the rain and snow. for recent integrated " +
+			"graphics and mid-range phones (30 to 60fps in the benchmark).",
 		high:
-			"volumetric, ray-marched clouds at 30fps and 70% resolution, with all of the " +
-			"rain and snow. for dedicated cards, apple silicon and flagship phones " +
-			"(60fps and up in the benchmark).",
+			"volumetric, ray-marched clouds at 30fps and full resolution, with shafts of " +
+			"light under them, lightning inside them, and all of the rain and snow. " +
+			"webgpu only. for dedicated cards, apple silicon and flagship phones (60fps " +
+			"and up in the benchmark).",
 	};
+	// (high is WebGPU's alone: without it, the most there is is medium)
+	const short = (wanted: Quality) => wanted === "high" && webgpuState() === "no";
 	let gpuShown = false;
 	const markGpu = () => {
 		if (this.root?.isConnected) gpuShown = true;
@@ -359,20 +365,28 @@ export function AboutView(this: FC) {
 			readout.textContent = picked
 				? picked === drawn
 					? picked
-					: `${picked} (${drawn} for this visit)`
+					: short(picked) && gpuWanted() === picked
+						? `${picked} (${drawn}: no webgpu here)`
+						: `${picked} (${drawn} for this visit)`
 				: gpuKnown() || drawn !== gpuDetected()
-					? `auto: ${drawn}`
+					? short(gpuDetected()) && drawn === "medium"
+						? "auto: medium (no webgpu here)"
+						: `auto: ${drawn}`
 					: "auto: working it out";
 		}
 		const note = this.root?.querySelector<HTMLElement>(".gpu-note");
 		if (note) {
 			const picked = gpuPicked();
+			const without =
+				"high needs webgpu, which this browser hasn't got, so what you're getting is medium: ";
 			note.textContent = picked
-				? GPU_NOTES[picked]
+				? (short(picked) ? without : "") + GPU_NOTES[short(picked) ? "medium" : picked]
 				: "looks your graphics card up in a table of benchmark results, once, and " +
 					"remembers the answer for a month. " +
 					(gpuKnown()
-						? `yours came out as ${gpuDetected()}: ${GPU_NOTES[gpuDetected()]}`
+						? short(gpuDetected())
+							? `yours came out as high, but ${without}${GPU_NOTES.medium}`
+							: `yours came out as ${gpuDetected()}: ${GPU_NOTES[gpuDetected()]}`
 						: "until that's in, it's low.");
 		}
 		pick.querySelectorAll<HTMLElement>(".gpu-stop").forEach((stop, i) => {
