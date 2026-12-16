@@ -323,12 +323,8 @@ html:not(.has-rail) .page-bg {
 	);
 }
 
-/* ---- any weather but rain: a drawn sky (src/lib/weather/sky.ts) ----
-   The photo is a rainy one, so it's only there when it's raining. The sky
-   is a canvas in its place, moving as it does; under that, for a browser
-   that can't draw it and for the moment before it's drawn, a gradient in
-   the same colours. The sky keeps its own colours whatever the accent, so
-   nothing's turned. */
+/* The drawn sky moves with the photo layer. The gradient behind it
+   covers startup and browsers without a working GPU canvas. */
 .sky-canvas {
 	position: absolute;
 	inset: 0;
@@ -366,11 +362,10 @@ html .sky-canvas.is-coming {
 	opacity: 0;
 }
 
-/* The page's text is white, and some of it sits straight on the sky (the
-   home page's columns, page headers, the about page). So the sky is kept
-   deep enough to read white on, by day too: sky.ts draws a saturated blue
-   and clouds well short of white, rather than anything here dimming it. */
+/* Hold a soft shadow close to white type where the sun or bright
+   clouds can pass behind it. Panels have their own backgrounds. */
 html[data-backdrop="sky"] #app {
+	text-shadow: 0 1px 2px rgb(3 12 34 / 52%), 0 1px 8px rgb(3 12 34 / 34%);
 	/* (and its links go most of the way to white: the accent on a blue sky
 	   is blue on blue) */
 	--accent-text: color-mix(
@@ -394,6 +389,7 @@ html[data-backdrop="sky"] #app {
 		code
 	) {
 	--accent-text: hsl(var(--accent-text-hsl));
+	text-shadow: none;
 }
 
 /* a sky is dark enough at night as it comes, and bright by day: the scrim
@@ -403,7 +399,7 @@ html[data-backdrop="sky"] .page-bg-photo::after {
 		to bottom,
 		hsla(var(--bg-top), calc(0.14 - 0.04 * var(--daylight, 0))) 0%,
 		hsla(var(--bg-bottom), calc(0.38 - 0.1 * var(--daylight, 0))) 34%,
-		hsla(var(--bg-bottom-now), 0.82) 62%,
+		hsla(var(--bg-bottom-now), 0.74) 65%,
 		hsl(var(--bg-bottom-now)) 96%
 	);
 }
@@ -476,6 +472,29 @@ html[data-backdrop="sky"] .page-bg-photo::after {
 	   a little of the accent in it */
 	color: var(--rain);
 	color: color-mix(in srgb, var(--accent) 22%, #fff);
+}
+
+/* Snow banks, glaze and splashes follow the page or its panorama.
+   Clip the extra canvas around the viewport to the scrolled content so
+   the weather can never change the scroll range. */
+.pano-inner {
+	position: relative;
+}
+
+.weather-settled {
+	position: absolute;
+	inset: 0;
+	overflow: clip;
+	pointer-events: none;
+}
+
+.pano-inner > .weather-settled {
+	z-index: -1;
+}
+
+.weather-settled canvas {
+	position: absolute;
+	max-width: none;
 }
 
 /* Held in place: down by exactly the scroll, over the whole scroll. */

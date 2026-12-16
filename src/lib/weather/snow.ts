@@ -25,7 +25,7 @@
 // Wet snow (when it's mixed with rain) is heavy: it comes straight down,
 // fast, and what lands is gone almost at once.
 
-import type { Air, Surface } from "./falling";
+import type { Air, Scatter, Surface } from "./falling";
 
 const DENSITY = 1 / 3300; // flakes per px² of canvas, in a moderate fall
 const MAX_FLAKES = 900;
@@ -39,7 +39,73 @@ const THAW = 0.035; // px/s it sinks while it's snowing...
 const THAW_AFTER = 2.6; // ...and once it's stopped: gone in a couple of seconds
 const CLEAR_S = 1.1; // how long what's still in the air takes to fade, then
 const THAW_WET = 1.1;
-const SPRITE = 32; // px, the flakes' pictures
+const VARIANTS = 6;
+
+// A grain in the distance, a single crystal in focus, or a clump
+// of smaller crystals. The very nearest ones fall out of focus.
+const kinds = ["grain", "crystal", "clump", "soft"] as const;
+type Kind = (typeof kinds)[number];
+
+function snowflake(kind: Kind, variant: number, tint: string) {
+	const canvas = document.createElement("canvas");
+	const size = kind === "grain" ? 6 : kind === "soft" ? 8 : 20;
+	canvas.width = canvas.height = size;
+	const c = canvas.getContext("2d")!;
+	c.translate(size / 2, size / 2);
+	c.scale(size / 2, size / 2);
+	c.fillStyle = c.strokeStyle = tint;
+	c.lineCap = "round";
+
+	// Build the same shapes again when the light changes.
+	let seed = variant + 1;
+	const random = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
+	const plate = (radius: number) => {
+		c.beginPath();
+		for (let i = 0; i < 6; i++) {
+			const angle = i * Math.PI / 3;
+			c.lineTo(radius * Math.cos(angle), radius * Math.sin(angle));
+		}
+		c.fill();
+	};
+	if (kind === "crystal") {
+		// Six dendrites, with pairs of side branches growing at 60°.
+		const branches = 2 + variant % 3;
+		const thickness = 0.07 + variant * 0.013;
+		plate(0.18 + 0.05 * variant);
+		for (let arm = 0; arm < 6; arm++) {
+			c.rotate(Math.PI / 3);
+			const tip = 0.76 + 0.18 * random();
+			c.lineWidth = thickness * 1.4;
+			c.beginPath();
+			c.moveTo(0, 0);
+			c.lineTo(tip, 0);
+			c.stroke();
+			c.lineWidth = thickness;
+			c.beginPath();
+			for (let j = 0; j < branches; j++) {
+				const x = tip * (0.31 + 0.54 * j / (branches - 1));
+				const length = (0.3 - 0.16 * j / branches) * (0.7 + random() * 0.5);
+				for (const side of [-1, 1]) {
+					c.moveTo(x, 0);
+					c.lineTo(x + 0.5 * length, side * 0.866 * length);
+				}
+			}
+			c.stroke();
+		}
+	} else {
+		// Offset, overlapping plates give an aggregate a ragged edge.
+		plate(0.44);
+		for (let j = 0; j < 9; j++) {
+			c.rotate(1.7 + random());
+			const offset = random() * 0.58;
+			c.translate(offset, 0);
+			c.globalAlpha = 0.45 + 0.55 * random();
+			plate(0.16 + 0.23 * random());
+			c.translate(-offset, 0);
+		}
+	}
+	return canvas;
+}
 
 interface Flake {
 	x: number;
@@ -52,11 +118,15 @@ interface Flake {
 	phase: number;
 	pan: number;
 	alpha: number;
-	soft: number; // which picture: 0 sharp, 1 soft, 2 out of focus
+	kind: Kind;
+	sprite: number;
+	spin: number;
 }
 
 interface Drift {
 	heights: Float32Array;
+	/** The bank to slowly rebuild from fine, unresolved flakes after a flip. */
+	refill?: Float32Array;
 	width: number;
 }
 
@@ -72,12 +142,10 @@ export function createSnow() {
 	let shown = 1; // the drifts fade out while tiles are flying about
 	let inAir = 1; // the flakes fade out when it stops snowing
 	let lying = false; // any drift anywhere
-	let sprites: HTMLCanvasElement[] = [];
+	const sprites = {} as Record<Kind, HTMLCanvasElement[]>;
 	let spriteDay = -1;
 	let fillStyle = "#fff";
 
-	// the flakes' pictures: a dot, a softer one, and one well out of focus
-	// (a disc with a soft edge, as a lens makes of a point of light)
 	const drawSprites = (day: number) => {
 		spriteDay = day;
 		// white by day; by night, whatever the town's lamps make of it
@@ -87,23 +155,9 @@ export function createSnow() {
 			Math.round(226 + 29 * day),
 		].join(", ");
 		fillStyle = `rgb(${tint})`;
-		sprites = [
-			[0.4, 0.7, 1],
-			[0.15, 0.5, 1],
-			[0.55, 0.8, 1],
-		].map(([solid, half, end], i) => {
-			const canvas = document.createElement("canvas");
-			canvas.width = canvas.height = SPRITE;
-			const c = canvas.getContext("2d")!;
-			const g = c.createRadialGradient(SPRITE / 2, SPRITE / 2, 0, SPRITE / 2, SPRITE / 2, SPRITE / 2);
-			g.addColorStop(0, `rgba(${tint}, 1)`);
-			if (solid) g.addColorStop(solid, `rgba(${tint}, ${i === 2 ? 0.9 : 1})`);
-			g.addColorStop(half, `rgba(${tint}, ${i === 2 ? 0.55 : 0.5})`);
-			g.addColorStop(end, `rgba(${tint}, 0)`);
-			c.fillStyle = g;
-			c.fillRect(0, 0, SPRITE, SPRITE);
-			return canvas;
-		});
+		for (const kind of kinds) {
+			sprites[kind] = Array.from({ length: VARIANTS }, (_, i) => snowflake(kind, i, fillStyle));
+		}
 	};
 
 	const place = (f: Flake, air: Air, y: number) => {
@@ -120,9 +174,11 @@ export function createSnow() {
 		f.rate = 0.7 + 1.6 * Math.random();
 		f.phase = Math.random() * 6.283;
 		f.pan = 0.27 + 0.4 * z;
-		f.soft = z > 0.9 ? 2 : z > 0.45 ? 1 : 0;
-		f.alpha = f.soft === 2 ? 0.3 : 0.5 + 0.5 * z;
-		if (f.soft === 2) f.r *= 1.9;
+		f.kind = z < 0.46 ? "grain" : z > 0.96 ? "soft" :
+			!wet && Math.random() < 0.56 ? "crystal" : "clump";
+		f.sprite = Math.floor(Math.random() * VARIANTS);
+		f.spin = (Math.random() - 0.5) * 2.6;
+		f.alpha = f.kind === "soft" ? 0.32 : 0.55 + 0.45 * z;
 		return f;
 	};
 
@@ -133,6 +189,20 @@ export function createSnow() {
 		if (d && Math.abs(d.width - width) < 1) return d;
 		const n = Math.max(2, Math.ceil(width / COLUMN));
 		const heights = new Float32Array(n);
+		if (d) {
+			// A resize or a tilt can change a tile's measured width. Keep
+			// the bank it actually has, including a freshly swept edge.
+			const old = d.heights;
+			for (let i = 0; i < n; i++) heights[i] = old[Math.floor(i * old.length / n)];
+			if (d.refill) {
+				const refill = new Float32Array(n);
+				for (let i = 0; i < n; i++) refill[i] = d.refill[Math.floor(i * old.length / n)];
+				d.refill = refill;
+			}
+			d.width = width;
+			d.heights = heights;
+			return d;
+		}
 		if (amount > 0 && !wet) {
 			const base = 0.45 + 0.3 * Math.random();
 			const a = Math.random() * 6.283;
@@ -156,6 +226,21 @@ export function createSnow() {
 		set(to: number, isWet: boolean) {
 			amount = to;
 			wet = isWet;
+		},
+
+		shed(s: Surface, scatter: Scatter) {
+			const d = drifts.get(s.el);
+			if (!d) return;
+			const h = d.heights;
+			for (let i = 0; i < h.length; i++) {
+				if (h[i] < 0.4) continue;
+				const x = s.left + ((i + 0.5) * d.width) / h.length;
+				scatter(x, s.top - h[i] * Math.random(), Math.min(5, h[i] * (0.6 + Math.random())));
+			}
+			// Save the profile once, so a quick flip back doesn't make
+			// the next drift shallower than the last.
+			d.refill ??= h.slice();
+			h.fill(0);
 		},
 
 		/** Anything to draw: snow falling, or still lying. */
@@ -257,6 +342,10 @@ export function createSnow() {
 					const here = h[i];
 					const next = i + 1 < h.length ? h[i + 1] : here;
 					h[i] = Math.max(0, here + (last + next - 2 * here) * slump - thaw);
+					if (d.refill && amount > 0 && !wet) {
+						const target = Math.min(deep, d.refill[i]);
+						h[i] += Math.max(0, target - here) * dt * 0.22 * amount;
+					}
 					last = here;
 					if (h[i] > 0.05) lying = true;
 				}
@@ -266,21 +355,39 @@ export function createSnow() {
 			shown += (target - shown) * Math.min(1, dt * (air.busy ? 14 : 5));
 		},
 
-		draw(ctx: CanvasRenderingContext2D, air: Air) {
+		draw(ctx: CanvasRenderingContext2D, ground: CanvasRenderingContext2D, air: Air) {
 			const day = Math.round(air.day * 8) / 8;
 			if (day !== spriteDay) drawSprites(day);
 			const dim = 0.72 + 0.28 * air.day;
 
+			ctx.save();
+			ctx.imageSmoothingQuality = "medium";
 			for (const f of flakes) {
-				ctx.globalAlpha = f.alpha * dim * inAir;
-				const size = f.r * 2.6;
-				ctx.drawImage(sprites[f.soft], f.x - size / 2, f.y - size / 2, size, size);
+				const sprite = sprites[f.kind][f.sprite];
+				const alpha = f.alpha * dim * inAir;
+				if (f.kind === "grain") {
+					ctx.globalAlpha = alpha;
+					const r = f.r * 1.55;
+					ctx.drawImage(sprite, f.x - r, f.y - r, r * 2, r * 2);
+					continue;
+				}
+				// Turn edge-on and glint as the flake rocks in its eddy.
+				const tilt = Math.sin(air.time * f.rate + f.phase);
+				const broadside = 1 - tilt * tilt * (f.kind === "crystal" ? 0.72 : 0.36);
+				const r = f.r * (f.kind === "soft" ? 2.8 : f.kind === "crystal" ? 2.25 : 1.9);
+				ctx.globalAlpha = alpha * (0.72 + 0.28 * broadside);
+				ctx.save();
+				ctx.translate(f.x, f.y);
+				ctx.rotate(f.phase + air.time * f.spin + 0.46 * tilt);
+				ctx.drawImage(sprite, -r, -r * broadside, 2 * r, 2 * r * broadside);
+				ctx.restore();
 			}
+			ctx.restore();
 
 			if (lying && shown > 0.01) {
-				ctx.globalAlpha = 0.94 * shown * (0.8 + 0.2 * air.day);
-				ctx.fillStyle = fillStyle;
-				ctx.beginPath();
+				ground.globalAlpha = 0.94 * shown * (0.8 + 0.2 * air.day);
+				ground.fillStyle = fillStyle;
+				ground.beginPath();
 				for (const s of air.surfaces) {
 					if (s.nested) continue;
 					const d = drifts.get(s.el);
@@ -288,18 +395,18 @@ export function createSnow() {
 					const h = d.heights;
 					const n = h.length;
 					const step = (s.right - s.left) / n;
-					ctx.moveTo(s.left, s.top + 0.5);
+					ground.moveTo(s.left, s.top + 0.5);
 					for (let i = 0; i < n; i++) {
 						// rounded off at either end
 						const edge = Math.min(1, (i + 0.5) / 2.5, (n - i - 0.5) / 2.5);
-						ctx.lineTo(s.left + (i + 0.5) * step, s.top + 0.5 - h[i] * Math.sqrt(edge));
+						ground.lineTo(s.left + (i + 0.5) * step, s.top + 0.5 - h[i] * Math.sqrt(edge));
 					}
-					ctx.lineTo(s.right, s.top + 0.5);
-					ctx.closePath();
+					ground.lineTo(s.right, s.top + 0.5);
+					ground.closePath();
 				}
-				ctx.fill();
+				ground.fill();
 			}
-			ctx.globalAlpha = 1;
+			ground.globalAlpha = 1;
 		},
 
 		/** Drop the lot (the canvas is stopping). */

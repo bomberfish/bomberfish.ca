@@ -32,6 +32,7 @@
 // altocumulus, cirrostratus...), and moon=N (the percentage of it lit).
 // "live" goes back to the real thing.
 
+import { HORIZON } from "./skyFrame";
 import {
 	getWeather,
 	type WeatherClouds,
@@ -202,15 +203,12 @@ export function sunAltitude(time: number) {
 	return place(d, s.ra, s.dec).alt;
 }
 
-// The picture looks south, with the horizon just under the bottom of the
-// window (under it there's only haze, as far down as the page goes; the
-// cloud stops short of it, about four fifths of the way down: sky.ts):
-// something due south and overhead is top centre, the sun
+// The picture looks south. The horizon is just below the window and
+// the clouds disappear into haze as they approach it. The sun
 // comes up on the left and goes down on the right. Heights are squeezed
 // towards the top, so a midsummer noon (70° up) and a midwinter one (23°)
 // are both in the picture.
 const VIEW_AZ = 78; // degrees either side of south that fit across
-const HORIZON = 1.04; // of the window's height, from its top (sky.ts has it too)
 const toPicture = (alt: number, az: number): Body => ({
 	x: 0.5 + az / (2 * VIEW_AZ),
 	y: HORIZON * (1 - Math.sign(alt) * (Math.abs(alt) / 90) ** 0.72),

@@ -329,17 +329,16 @@ export function AboutView(this: FC) {
 	// for (the benchmark frame rates are gpu.ts's cut-offs)
 	const GPU_NOTES: Record<Quality, string> = {
 		low:
-			"flat 2d clouds at 15fps and 40% resolution, drawn with webgl, with half the " +
+			"2d clouds at 15fps, drawn with webgl at half resolution, with half the " +
 			"rain and snow. for old integrated graphics, budget phones and anything " +
 			"without a real gpu (under 30fps in the benchmark).",
 		medium:
-			"layered clouds with shaded edges at 30fps and 75% resolution, drawn with " +
-			"webgpu (or with webgl, a little slower and coarser, in a browser that hasn't " +
-			"got it), with three quarters of the rain and snow. for recent integrated " +
+			"volumetric clouds at 30fps with webgpu, or layered clouds at 24fps " +
+			"with webgl. three quarters of the rain and snow. for recent integrated " +
 			"graphics and mid-range phones (30 to 60fps in the benchmark).",
 		high:
-			"volumetric, ray-marched clouds at 30fps and full resolution, with shafts of " +
-			"light under them, lightning inside them, and all of the rain and snow. " +
+			"more detailed volumetric clouds at 30fps, with shafts of light under " +
+			"them, lightning inside them, and all of the rain and snow. " +
 			"webgpu only. for dedicated cards, apple silicon and flagship phones (60fps " +
 			"and up in the benchmark).",
 	};

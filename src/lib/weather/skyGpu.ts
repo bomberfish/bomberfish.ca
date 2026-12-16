@@ -9,7 +9,7 @@
 //     (bake2d, bake3d: a few milliseconds of the card's time, none of this
 //     thread's), and kept for as long as the device is.
 //   - The cloud is drawn into a picture of its own that's smaller than the
-//     canvas and stops where the cloud does: four fifths of the way down the
+//     canvas and stops where the cloud does: near the bottom of the
 //     window, where the canvas goes on for another window and more. Under a
 //     sky with no cloud in it that pass isn't run at all, nor when the page
 //     has been read far enough down that the cloud's off the top of it.
@@ -25,11 +25,12 @@
 //   - Where the card can time its own work, the cloud's picture shrinks if
 //     frames are taking too long (govern).
 
+import { stars } from "./stars";
 import {
 	CLOUD_END,
 	HORIZON,
 	cloudAt,
-	linear,
+	starsVisible,
 	type Frame,
 	type Look,
 	type Rgb,
@@ -38,23 +39,23 @@ import {
 import {
 	BAKE_2D,
 	BAKE_3D,
-	CLOUD_FLAT,
 	CLOUD_VOLUME,
 	COMPOSITE,
 	MIP_2D,
 	MIP_3D,
 	NOISE_2D,
 	NOISE_3D,
-	PROBE_FLAT,
-	PROBE_VOLUME,
+	PROBE,
 	RAYS,
+	STARLIGHT,
 	UNIFORM_FLOATS,
 } from "./skyShaders";
 
 /** How well the cloud's drawn. */
 export interface GpuSkyLevel {
-	/** The low cloud has depth, and is marched through (else it's a flat shape, shaded). */
-	volumetric: boolean;
+	/** Samples through a cumulus, and towards the light at each. */
+	viewSteps: number;
+	lightSteps: number;
 	/** The cloud's picture: px per CSS px at most, and px in all. */
 	scale: number;
 	maxPixels: number;
@@ -94,10 +95,10 @@ const smooth = (lo: number, hi: number, v: number) => {
 // composite shader's, colour for colour (its mix, its soft shoulder, and its
 // way onto the screen).
 function hazeOf(look: Look, cover: number, i: number) {
-	const far = linear(look.cloudDark[i]) * 0.7 + linear(look.cloudLit[i]) * 0.3;
-	const haze = linear(look.horizon[i]) + (far - linear(look.horizon[i])) * cover;
+	const far = look.cloudDark[i] * 0.7 + look.cloudLit[i] * 0.3;
+	const haze = look.horizon[i] + (far - look.horizon[i]) * cover;
 	const soft = Math.min(haze, 0.75) + 0.25 * (1 - Math.exp(-Math.max(haze - 0.75, 0) / 0.25));
-	return Math.max(soft, 0) ** (1 / 2.2);
+	return soft <= 0.0031308 ? soft * 12.92 : 1.055 * soft ** (1 / 2.4) - 0.055;
 }
 
 // A shader, or an error that says what's wrong with it and where.
@@ -120,12 +121,11 @@ async function compile(device: GPUDevice, label: string, code: string) {
 interface Noise {
 	a: GPUTexture;
 	c: GPUTexture;
-	/** The 3D noise, for cloud with depth: only baked when that's wanted. */
-	volume: Promise<GPUTexture> | null;
+	volume: GPUTexture;
 }
 const noises = new WeakMap<GPUDevice, Promise<Noise>>();
 
-async function bake2d(device: GPUDevice): Promise<Noise> {
+async function bake2d(device: GPUDevice) {
 	const levels = Math.log2(NOISE_2D) + 1;
 	const make = (label: string) =>
 		device.createTexture({
@@ -190,7 +190,7 @@ async function bake2d(device: GPUDevice): Promise<Noise> {
 		}
 	}
 	device.queue.submit([encoder.finish()]);
-	return { a, c, volume: null };
+	return { a, c };
 }
 
 async function bake3d(device: GPUDevice): Promise<GPUTexture> {
@@ -247,16 +247,14 @@ async function bake3d(device: GPUDevice): Promise<GPUTexture> {
 	return texture;
 }
 
-async function noiseFor(device: GPUDevice, volumetric: boolean) {
+function noiseFor(device: GPUDevice) {
 	let made = noises.get(device);
 	if (!made) {
-		made = bake2d(device);
+		made = Promise.all([bake2d(device), bake3d(device)]).then(([flat, volume]) => ({ ...flat, volume }));
 		noises.set(device, made);
 		made.catch(() => noises.delete(device));
 	}
-	const noise = await made;
-	if (volumetric) noise.volume ??= bake3d(device);
-	return { a: noise.a, c: noise.c, volume: volumetric ? await noise.volume! : null };
+	return made;
 }
 
 // ---------------------------------------------------------------------------
@@ -266,12 +264,19 @@ async function noiseFor(device: GPUDevice, volumetric: boolean) {
  * noise is baked and the shaders built, none of it on this thread), and
  * throws if any of that goes wrong.
  */
-export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promise<SkyRenderer> {
+export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel, colorSpace: PredefinedColorSpace): Promise<SkyRenderer> {
 	const canvas = document.createElement("canvas");
 	const context = canvas.getContext("webgpu");
 	if (!context) throw new Error("no webgpu canvas context");
 	const format = navigator.gpu.getPreferredCanvasFormat();
-	context.configure({ device, format, alphaMode: "opaque" });
+	try {
+		context.configure({ device, format, colorSpace, alphaMode: "opaque" });
+		colorSpace = context.getConfiguration?.()?.colorSpace ?? colorSpace;
+	} catch (error) {
+		if (colorSpace === "srgb") throw error;
+		colorSpace = "srgb";
+		context.configure({ device, format, alphaMode: "opaque" });
+	}
 
 	const tex = (type: GPUTextureViewDimension = "2d"): GPUBindGroupLayoutEntry["texture"] => ({
 		sampleType: "float",
@@ -281,7 +286,7 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 	// what every pass reads: the frame's numbers, and the noise
 	const sharedLayout = device.createBindGroupLayout({
 		entries: [
-			{ binding: 0, visibility: FRAG, buffer: { type: "uniform" } },
+			{ binding: 0, visibility: FRAG | GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
 			{ binding: 1, visibility: FRAG, sampler: { type: "filtering" } },
 			{ binding: 2, visibility: FRAG, texture: tex() },
 			{ binding: 3, visibility: FRAG, texture: tex() },
@@ -300,14 +305,15 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 		});
 	const cloudLayout = pictures(3);
 	const raysLayout = pictures(1);
-	const compositeLayout = pictures(4);
+	const compositeLayout = pictures(5);
 
-	const [noise, probeModule, cloudModule, raysModule, compositeModule] = await Promise.all([
-		noiseFor(device, level.volumetric),
-		compile(device, "probe", level.volumetric ? PROBE_VOLUME : PROBE_FLAT),
-		compile(device, "cloud", level.volumetric ? CLOUD_VOLUME : CLOUD_FLAT),
+	const [noise, probeModule, cloudModule, raysModule, compositeModule, starModule] = await Promise.all([
+		noiseFor(device),
+		compile(device, "probe", PROBE),
+		compile(device, "cloud", CLOUD_VOLUME),
 		level.rays ? compile(device, "rays", RAYS) : null,
 		compile(device, "composite", COMPOSITE),
+		compile(device, "stars", STARLIGHT),
 	]);
 	const pipeline = (
 		label: string,
@@ -321,11 +327,36 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 			vertex: { module, entryPoint: "vs" },
 			fragment: { module, entryPoint: "fs", targets: formats.map((f) => ({ format: f })) },
 		});
-	const [probePipe, cloudPipe, raysPipe, compositePipe] = await Promise.all([
+	const [probePipe, cloudPipe, raysPipe, compositePipe, starPipe] = await Promise.all([
 		pipeline("probe", probeModule, [sharedLayout], ["rgba16float"]),
 		pipeline("cloud", cloudModule, [sharedLayout, cloudLayout], ["rgba16float", "r16float"]),
 		raysModule ? pipeline("rays", raysModule, [sharedLayout, raysLayout], ["r16float"]) : null,
 		pipeline("composite", compositeModule, [sharedLayout, compositeLayout], [format]),
+		device.createRenderPipelineAsync({
+			label: "stars",
+			layout: device.createPipelineLayout({ bindGroupLayouts: [sharedLayout] }),
+			vertex: {
+				module: starModule,
+				entryPoint: "starVertex",
+				buffers: [{
+					arrayStride: 32,
+					stepMode: "instance",
+					attributes: [
+						{ shaderLocation: 0, offset: 0, format: "float32x4" },
+						{ shaderLocation: 1, offset: 16, format: "float32x4" },
+					],
+				}],
+			},
+			primitive: { topology: "triangle-strip" },
+			fragment: {
+				module: starModule,
+				entryPoint: "starFragment",
+				targets: [{
+					format: "rgba16float",
+					blend: { color: { srcFactor: "one", dstFactor: "one" }, alpha: {} },
+				}],
+			},
+		}),
 	]);
 
 	// ---- what lasts as long as the sky does ----
@@ -340,15 +371,6 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 		device.createTexture({ label, size: [w, h], format: fmt, usage: USE });
 	const probe = picture("sky probe", 1, 1, "rgba16float");
 	const probeView = probe.createView();
-	// (medium has no 3D noise: something has to be in its place all the same)
-	const blank3d = noise.volume
-		? null
-		: device.createTexture({
-				size: [1, 1, 1],
-				dimension: "3d",
-				format: "rgba8unorm",
-				usage: GPUTextureUsage.TEXTURE_BINDING,
-			});
 	const shared = device.createBindGroup({
 		layout: sharedLayout,
 		entries: [
@@ -366,7 +388,7 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 			},
 			{ binding: 2, resource: noise.a.createView() },
 			{ binding: 3, resource: noise.c.createView() },
-			{ binding: 4, resource: (noise.volume ?? blank3d!).createView() },
+			{ binding: 4, resource: noise.volume.createView() },
 			{
 				binding: 5,
 				resource: device.createSampler({ minFilter: "linear", magFilter: "linear" }),
@@ -380,6 +402,9 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 	let clouds: GPUTexture[] = [];
 	let flashes: GPUTexture[] = [];
 	let rays: GPUTexture | null = null;
+	let starlight: GPUTexture | null = null;
+	let catalogue: GPUBuffer | null = null;
+	let starCount = 0;
 	let cloudViews: GPUTextureView[] = [];
 	let flashViews: GPUTextureView[] = [];
 	let raysView: GPUTextureView | null = null;
@@ -406,7 +431,8 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 		});
 
 	const layOut = (f: Frame) => {
-		const key = `${canvas.width} ${canvas.height} ${f.cssW} ${f.cssH} ${f.winH} ${smaller}`;
+		const starry = starsVisible(f.look, f.nums);
+		const key = `${canvas.width} ${canvas.height} ${f.cssW} ${f.cssH} ${f.winH} ${smaller} ${starry}`;
 		if (key === laidOut) return;
 		laidOut = key;
 		cloudCssH = Math.min(f.cssH, CLOUD_END * f.winH);
@@ -422,28 +448,48 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 		raysCssH = Math.min(f.cssH, (HORIZON + 0.04) * f.winH);
 		const rw = Math.max(1, Math.round((f.cssW * s) / 2));
 		const rh = Math.max(1, Math.round((raysCssH * s) / 2));
-		if (w === cloudW && h === cloudH && rw === raysW && rh === raysH) return;
-		for (const t of [...clouds, ...flashes]) t.destroy();
-		rays?.destroy();
-		cloudW = w;
-		cloudH = h;
-		raysW = rw;
-		raysH = rh;
-		clouds = [0, 1].map((i) => picture(`sky cloud ${i}`, w, h, "rgba16float"));
-		flashes = [0, 1].map((i) => picture(`sky flash ${i}`, w, h, "r16float"));
-		// (without rays there's still a picture where they'd be: one pixel)
-		rays = picture("sky rays", level.rays ? rw : 1, level.rays ? rh : 1, "r16float");
-		cloudViews = clouds.map((t) => t.createView());
-		flashViews = flashes.map((t) => t.createView());
-		raysView = rays.createView();
-		cloudGroups = [0, 1].map((i) =>
-			group(cloudLayout, [cloudViews[1 - i], flashViews[1 - i], probeView])
-		);
-		raysGroups = [0, 1].map((i) => group(raysLayout, [cloudViews[i]]));
+		// Only the sky above the horizon needs a star texture, and only at night.
+		const sw = starry ? canvas.width : 1;
+		const sh = starry ? Math.min(canvas.height, Math.ceil(f.winH * canvas.width / f.cssW)) : 1;
+		if (!catalogue && starry) {
+			const list = stars();
+			starCount = list.length / 8;
+			catalogue = device.createBuffer({
+				label: "star catalogue",
+				size: list.byteLength,
+				usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+			});
+			device.queue.writeBuffer(catalogue, 0, list);
+		}
+		if (starlight?.width !== sw || starlight.height !== sh) {
+			starlight?.destroy();
+			starlight = picture("starlight", sw, sh, "rgba16float");
+			starAttachment.view = starlight.createView();
+		} else if (w === cloudW && h === cloudH && rw === raysW && rh === raysH) return;
+		// A new star map shouldn't discard the cloud history below it.
+		if (w !== cloudW || h !== cloudH || rw !== raysW || rh !== raysH) {
+			for (const t of [...clouds, ...flashes]) t.destroy();
+			rays?.destroy();
+			cloudW = w;
+			cloudH = h;
+			raysW = rw;
+			raysH = rh;
+			clouds = [0, 1].map((i) => picture(`sky cloud ${i}`, w, h, "rgba16float"));
+			flashes = [0, 1].map((i) => picture(`sky flash ${i}`, w, h, "r16float"));
+			// (without rays there's still a picture where they'd be: one pixel)
+			rays = picture("sky rays", level.rays ? rw : 1, level.rays ? rh : 1, "r16float");
+			cloudViews = clouds.map((t) => t.createView());
+			flashViews = flashes.map((t) => t.createView());
+			raysView = rays.createView();
+			cloudGroups = [0, 1].map((i) =>
+				group(cloudLayout, [cloudViews[1 - i], flashViews[1 - i], probeView])
+			);
+			raysGroups = [0, 1].map((i) => group(raysLayout, [cloudViews[i]]));
+			built = 0;
+		}
 		compositeGroups = [0, 1].map((i) =>
-			group(compositeLayout, [cloudViews[i], flashViews[i], probeView, raysView!])
+			group(compositeLayout, [cloudViews[i], flashViews[i], probeView, raysView!, starAttachment.view as GPUTextureView])
 		);
-		built = 0;
 	};
 
 	// ---- the card's own account of how long it's taking ----
@@ -498,6 +544,8 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 	const cloudPass: GPURenderPassDescriptor = { colorAttachments: cloudAttachments };
 	const raysAttachment = colour();
 	const raysPass: GPURenderPassDescriptor = { colorAttachments: [raysAttachment] };
+	const starAttachment = colour();
+	const starPass: GPURenderPassDescriptor = { colorAttachments: [starAttachment] };
 	const compositeAttachment = colour();
 	const compositePass: GPURenderPassDescriptor = { colorAttachments: [compositeAttachment] };
 	// (the colour the canvas is cleared to: the haze under the horizon)
@@ -513,15 +561,16 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 	}
 
 	const put3 = (at: number, c: Rgb, w: number) => {
-		uniforms[at] = linear(c[0]);
-		uniforms[at + 1] = linear(c[1]);
-		uniforms[at + 2] = linear(c[2]);
+		uniforms[at] = c[0];
+		uniforms[at + 1] = c[1];
+		uniforms[at + 2] = c[2];
 		uniforms[at + 3] = w;
 	};
 
 	return {
 		canvas,
 		backend: "webgpu",
+		colorSpace,
 		alive: () => !dead,
 
 		draw(f: Frame) {
@@ -541,9 +590,9 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 			// many frames deep; all of it when there's nothing there yet, and
 			// an even share of each frame while it's being built up from
 			// nothing; and most of it while the sky's changing under it.
-			const keeps = f.changing ? 0.05 : 0.34 - 0.2 * nums.windy;
+			const keeps = f.changing ? 0.12 : 0.19 - 0.10 * nums.windy;
 			let share = f.still ? 0 : 1 - Math.exp(-f.dt / keeps);
-			if (f.changing) built = Math.min(built, f.still ? 0 : 3);
+			if (f.still && f.changing) built = 0;
 			share = Math.max(share, 1 / (built + 1));
 			const jitter = JITTER[count % JITTER.length];
 
@@ -568,7 +617,7 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 					: 0;
 			// the deeper the cloud, the more steps up through it
 			const steps = Math.round(
-				8 + 10 * smooth(0.08, 0.42, nums.thick) + 8 * smooth(0.42, 0.85, nums.thick)
+				level.viewSteps * (0.55 + 0.45 * smooth(0.08, 0.5, nums.thick) + 0.34 * smooth(0.5, 0.85, nums.thick))
 			);
 
 			u[0] = f.cssW;
@@ -590,7 +639,7 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 			u[16] = raysW;
 			u[17] = raysH;
 			u[18] = raysCssH;
-			u[19] = shafts;
+			u[19] = shafts > 0.004 ? shafts : 0;
 			u[20] = f.driftX;
 			u[21] = f.driftY;
 			u[22] = nums.windy;
@@ -631,8 +680,12 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 			}
 			u[80] = f.flashX;
 			u[81] = f.flashY;
+			u[82] = nums.rain;
+			u[83] = nums.slant;
 			u[84] = steps;
-			u[85] = 3;
+			u[85] = level.lightSteps;
+			u[86] = starlight!.width;
+			u[87] = starlight!.height;
 			device.queue.writeBuffer(uniformBuffer, 0, u);
 
 			const encoder = device.createCommandEncoder();
@@ -663,6 +716,14 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 					pass.draw(3);
 					pass.end();
 				}
+			}
+			if (catalogue && starlight!.width > 1) {
+				const pass = encoder.beginRenderPass(starPass);
+				pass.setPipeline(starPipe);
+				pass.setBindGroup(0, shared);
+				pass.setVertexBuffer(0, catalogue);
+				pass.draw(4, starCount);
+				pass.end();
 			}
 			// Everything under the horizon is the far haze, all one colour:
 			// more than half of a wide window's canvas. That much is filled
@@ -731,8 +792,9 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 			dead = true;
 			for (const t of [...clouds, ...flashes]) t.destroy();
 			rays?.destroy();
+			starlight?.destroy();
+			catalogue?.destroy();
 			probe.destroy();
-			blank3d?.destroy();
 			uniformBuffer.destroy();
 			queries?.destroy();
 			resolved?.destroy();
@@ -742,7 +804,8 @@ export async function createGpuSky(device: GPUDevice, level: GpuSkyLevel): Promi
 
 		/** For the console (window.__sky): what's being drawn at what size, and how long it's taking. */
 		stats: () => ({
-			volumetric: level.volumetric,
+			volumetric: true,
+			viewSteps: uniforms[84],
 			cloud: [cloudW, cloudH],
 			cloudScale: smaller,
 			rays: level.rays ? [raysW, raysH] : null,

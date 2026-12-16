@@ -1,10 +1,9 @@
-// The sky behind the page, when there's no rain to put the photo there
-// for (src/lib/weather/index.ts says which): drawn, by a fragment shader, into a
-// canvas that sits where the photo does and moves as it does.
+// The sky behind the page, on the same moving layer as the optional
+// rainy photo (src/lib/weather/index.ts chooses the backdrop).
 //
 // It's a view south from Waterloo. The horizon is just under the bottom of
 // the window. The cloud doesn't come down that far: it bunches up and thins
-// out about four fifths of the way down, with open sky under it. Under the
+// out into the haze approaching the horizon. Under the
 // horizon is the far haze, which goes on down as far as the page does
 // (the canvas runs out eventually; the page carries on in the haze's
 // colour, --sky-floor-hsl, so there's no telling where):
@@ -26,9 +25,8 @@
 //                 grains up high, a veil or a mackerel sky in the middle,
 //                 heaps, lumpy sheets, flat ones and rain cloud low down;
 //                 with a halo round the sun or moon behind a sheet of ice.
-//                 Each is on a flat layer overhead, seen in perspective, so it
-//                 bunches up towards the horizon. Its shapes are fractal
-//                 noise, pushed about by more noise; how much sky it
+//                 Perspective bunches the cloud up towards the horizon.
+//                 The low cloud has depth on WebGPU. How much sky it
 //                 covers is the weather's doing. It's lit: thin where the
 //                 light comes through, dark where there's more cloud
 //                 between it and the sun, bright rims round the sun
@@ -62,6 +60,8 @@ import { flash } from "./lightning";
 import {
 	CLOUD_END,
 	HORIZON,
+	linearLook,
+	starsVisible,
 	type Frame,
 	type Look,
 	type Numbers,
@@ -76,14 +76,14 @@ import type { GpuSkyLevel } from "./skyGpu";
 // soft mid blue, a little deeper than a real sky's (after the Weather app
 // in Windows 10): the page's white text is read straight off it.
 const AIR: [number, Rgb, Rgb, Rgb][] = [
-	[-18, [5, 8, 19], [13, 17, 31], [13, 17, 31]],
-	[-12, [8, 13, 33], [23, 31, 59], [44, 40, 70]],
-	[-6, [19, 31, 72], [86, 84, 112], [196, 112, 70]],
-	[-2, [33, 53, 110], [150, 122, 122], [242, 140, 68]],
-	[2, [50, 84, 150], [190, 162, 142], [255, 172, 90]],
-	[8, [40, 100, 178], [108, 152, 204], [232, 198, 160]],
-	[20, [32, 102, 188], [84, 148, 210], [118, 170, 220]],
-	[50, [28, 98, 190], [74, 142, 210], [100, 160, 218]],
+	[-18, [5, 11, 28], [33, 52, 86], [33, 52, 86]],
+	[-12, [8, 16, 43], [46, 65, 110], [106, 75, 119]],
+	[-6, [18, 35, 85], [108, 104, 149], [255, 118, 76]],
+	[-2, [27, 54, 114], [161, 136, 173], [255, 150, 78]],
+	[2, [30, 76, 145], [174, 166, 184], [255, 184, 103]],
+	[8, [24, 93, 169], [129, 176, 211], [250, 208, 172]],
+	[20, [15, 90, 178], [109, 171, 221], [144, 196, 234]],
+	[50, [13, 82, 174], [102, 165, 222], [139, 191, 234]],
 ];
 // ...and the sun's own, through that much air
 const SUN: [number, Rgb][] = [
@@ -140,7 +140,7 @@ function lookOf(s: Scene): Look {
 	// the town's glow on the cloud base: more with more cloud to catch it,
 	// and far more with snow in the air or on the ground
 	const snowy = s.snow > 0 ? 1 : 0;
-	const town = mix([34, 25, 20], [84, 58, 50], snowy);
+	const town = mix([28, 30, 43], [69, 61, 71], snowy);
 	const townAmount = (0.45 + 0.55 * s.cover) * (1 + 0.5 * s.fog);
 
 	// cloud by day: white where the sun's on it (taking the sun's colour
@@ -149,11 +149,11 @@ function lookOf(s: Scene): Look {
 	const lightDay = mix(mix([255, 255, 255], sun, 0.25), mix(sun, sunside, 0.4), low * 0.75);
 	// (and none of it white: the brightest cloud is still something white
 	// text can be read on, a pale blue that the deep sky makes look bright)
-	const litDay = scale(mix(lightDay, horizon, 0.45), 0.74 - 0.26 * s.gloom);
-	const darkDay = scale(mix([70, 100, 146], [66, 72, 88], s.gloom), 1 - 0.3 * s.gloom);
+	const litDay = scale(mix(lightDay, horizon, 0.24), 0.83 - 0.21 * s.gloom);
+	const darkDay = scale(mix([65, 100, 150], [44, 57, 82], s.gloom), 1 - 0.33 * s.gloom);
 	// ...and by night: moonlit on top, the town's light below
-	const litNight = add(scale([52, 62, 88], moonlight), scale(town, 0.55 * townAmount));
-	const darkNight = add([7, 8, 13], scale(town, townAmount));
+	const litNight = add([32, 46, 74], add(scale([42, 52, 68], moonlight), scale(town, 0.34 * townAmount)));
+	const darkNight = add([5, 10, 23], scale(town, 0.64 * townAmount));
 
 	const fogDay = scale([118, 128, 146], 1 - 0.2 * s.gloom);
 	const fogNight = add([17, 18, 23], scale(town, 0.8));
@@ -171,7 +171,7 @@ function lookOf(s: Scene): Look {
 		stars: 1 - smooth(-13, -4, alt),
 		// from a little before sunrise to a little after, and the same at
 		// the other end of the day: the sun's under the cloud, and red
-		glow: scale(mix(sunside, sun, 0.35), smooth(-8, -2.5, alt) * (1 - smooth(2, 9, alt)) * 0.62),
+		glow: scale(mix(sunside, sun, 0.35), smooth(-8, -2.5, alt) * (1 - smooth(2, 9, alt)) * 0.73),
 		byMoon: 1 - smooth(-6, -1, alt),
 	};
 }
@@ -181,10 +181,10 @@ function lookOf(s: Scene): Look {
 // big its masses (smaller numbers, bigger cloud), and how deep it is from
 // base to top, as a share of how high its base is.
 const LOW_SHAPES: Record<LowCloud, [number, number, number, number]> = {
-	cumulus: [1, 0.8, 1, 0.42],
-	stratocumulus: [0.5, 1.2, 0.7, 0.24],
-	stratus: [0.04, 1.9, 0.5, 0.1],
-	nimbostratus: [0.1, 1.8, 0.45, 0.3],
+	cumulus: [1, 0.9, 1, 0.51],
+	stratocumulus: [0.64, 1.1, 0.81, 0.32],
+	stratus: [0.1, 1.8, 0.65, 0.14],
+	nimbostratus: [0.26, 1.65, 0.6, 0.34],
 	cumulonimbus: [0.9, 1, 0.48, 0.85],
 };
 
@@ -211,6 +211,8 @@ function numbersOf(s: Scene): Numbers {
 		fibre: high.kind === "cirrus" ? 1 : 0,
 		grain: high.kind === "cirrocumulus" ? 1 : 0,
 		windy: s.windy,
+		rain: s.rain,
+		slant: Math.max(-0.7, Math.min(0.7, s.wind / 110)),
 		gloom: s.gloom,
 		fog: s.fog,
 		day: s.day,
@@ -226,12 +228,17 @@ const cloneLook = (l: Look): Look => {
 };
 // how long the sky takes to get most of the way from one state to the next
 const EASE_S = 0.45;
+const CLOUD_EASE_S = 0.87;
+const cloudKeys = new Set<keyof Numbers>([
+	"cover", "lowCover", "midCover", "highCover", "gloom",
+	"puff", "soft", "size", "thick", "midCells", "fibre", "grain",
+]);
 
 // How well it's drawn, by what the graphics card is good for (gpu.ts), and
 // with what.
 //
 // With WebGL (skyGl.ts: the low quality, and the medium where there's no
-// WebGPU) it's one shader over the whole canvas, and the levels are how
+// WebGPU) the main pass covers the whole canvas. The levels are how
 // much that shader does: how fine the cloud's shapes are (octaves of
 // noise), how many steps the light is followed through it, whether its
 // edges are eaten into, whether there's scud under it, and whether heaped
@@ -239,10 +246,8 @@ const EASE_S = 0.45;
 //
 // With WebGPU (skyGpu.ts: the medium and the high) the cloud is drawn on
 // its own, smaller than the canvas and built up over several frames, and
-// the levels are how big, and whether it's the real thing: at high the
-// line of sight is marched up through cloud that has depth, with more
-// steps towards the light at each, shafts of light come down through the
-// gaps, and lightning lights it from inside.
+// the levels set its resolution and how many steps to take through the
+// cloud and towards the light at each point. High adds shafts of light.
 //
 // Either way: how many pixels there are to draw (per CSS pixel, with and
 // without stars to keep sharp, and in all), and how often.
@@ -255,8 +260,8 @@ interface Level {
 const GL_LEVELS: Record<"low" | "medium", Level & { defines: string }> = {
 	low: {
 		defines: "#define OCTAVES 4\n#define STEPS 2\n",
-		scale: 0.4,
-		starScale: 0.75,
+		scale: 0.5,
+		starScale: 1,
 		maxPixels: 900_000,
 		fps: 15,
 	},
@@ -273,18 +278,18 @@ const GL_LEVELS: Record<"low" | "medium", Level & { defines: string }> = {
 // wide window that's most of the canvas. See sizeOf.)
 const GPU_LEVELS: Record<"medium" | "high", Level & { cloud: GpuSkyLevel }> = {
 	medium: {
-		scale: 0.75,
-		starScale: 1,
+		scale: 0.82,
+		starScale: 1.5,
 		maxPixels: 1_700_000,
 		fps: 30,
-		cloud: { volumetric: false, scale: 0.5, maxPixels: 340_000, rays: false },
+		cloud: { viewSteps: 10, lightSteps: 2, scale: 0.5, maxPixels: 340_000, rays: false },
 	},
 	high: {
 		scale: 1,
-		starScale: 1.25,
+		starScale: 2,
 		maxPixels: 2_600_000,
 		fps: 30,
-		cloud: { volumetric: true, scale: 0.75, maxPixels: 600_000, rays: true },
+		cloud: { viewSteps: 22, lightSteps: 4, scale: 0.85, maxPixels: 740_000, rays: true },
 	},
 };
 // (and no canvas bigger than this, whatever's in it)
@@ -333,6 +338,7 @@ export function startSky() {
 	const host = document.querySelector<HTMLElement>(".page-bg-photo");
 	if (!host) return;
 	const root = document.documentElement;
+	const wide = window.matchMedia("(color-gamut: p3)");
 	const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 	startGpu();
@@ -343,6 +349,7 @@ export function startSky() {
 	// in over the old, which is then thrown away.
 	let renderer: SkyRenderer | null = null;
 	let level: Level = GL_LEVELS.low;
+	let requestedSpace: PredefinedColorSpace = "srgb";
 	let drawing = ""; // what `renderer` is, or is about to be: "webgpu:high"
 	let attempt = 0; // (a WebGPU sky takes a moment to make: this says whether it's still wanted)
 	let ended = false;
@@ -364,6 +371,7 @@ export function startSky() {
 		const old = renderer;
 		renderer = made;
 		level = at;
+		frame.look = linearLook(shown, made.colorSpace);
 		made.canvas.className = "sky-canvas";
 		made.canvas.setAttribute("aria-hidden", "true");
 		// (it comes in once there's something in it: drawn() takes this off)
@@ -381,15 +389,17 @@ export function startSky() {
 		if (ended) return;
 		const quality = gpuQuality();
 		const gpu = quality !== "low" && webgpuState() !== "no";
+		const space = wide.matches ? "display-p3" : "srgb";
 		const what = `${gpu ? "webgpu" : "webgl"}:${quality}`;
-		if (what === drawing) return;
+		if (what === drawing && space === requestedSpace) return;
+		requestedSpace = space;
 		drawing = what;
 		const mine = ++attempt;
 
 		if (!gpu) {
 			// (high is WebGPU's alone, and gpuQuality() never says high without it)
 			const at = GL_LEVELS[quality === "low" ? "low" : "medium"];
-			const made = createGlSky(at.defines);
+			const made = createGlSky(at.defines, space);
 			if (made) install(made, at, false);
 			else if (!renderer) root.classList.remove("has-sky");
 			return;
@@ -410,7 +420,7 @@ export function startSky() {
 				return;
 			}
 			try {
-				const made = await createGpuSky(device, at.cloud);
+				const made = await createGpuSky(device, at.cloud, space);
 				if (mine !== attempt || ended) {
 					made.destroy();
 					return;
@@ -441,21 +451,20 @@ export function startSky() {
 	let nums = { ...goal };
 	let shown: Look = cloneLook(look);
 	let settling = false;
+	let sceneChanged = false;
+	let elapsed = 0;
 	const settle = (dt: number) => {
 		const k = reduceMotion.matches ? 1 : 1 - Math.exp(-dt / EASE_S);
+		// Give a solid overcast time to break up. A small change in
+		// coverage near 100% can open a lot of holes all at once.
+		elapsed += dt;
+		const rate = Math.min(1, elapsed / 0.42);
+		const cloudK = reduceMotion.matches ? 1 : 1 - Math.exp(-rate * dt / CLOUD_EASE_S);
 		let going = false;
-		// (cloud that isn't there yet can be any kind: it comes in as its own)
-		if (nums.lowCover < 0.02)
-			for (const key of ["puff", "soft", "size", "thick"] as const) nums[key] = goal[key];
-		if (nums.midCover < 0.02) nums.midCells = goal.midCells;
-		if (nums.highCover < 0.02) {
-			nums.fibre = goal.fibre;
-			nums.grain = goal.grain;
-		}
 		for (const key of Object.keys(goal) as (keyof Numbers)[]) {
 			const left = goal[key] - nums[key];
 			if (Math.abs(left) > 0.0015) {
-				nums[key] += left * k;
+				nums[key] += left * (cloudKeys.has(key) ? cloudK : k);
 				going = true;
 			} else nums[key] = goal[key];
 		}
@@ -479,7 +488,7 @@ export function startSky() {
 				} else from[i] = to[i];
 			}
 		}
-		return going;
+		return going && cloudK < 1;
 	};
 	let cssW = 0;
 	let left = 0; // the canvas's left edge, in the window (negative: under a rail)
@@ -507,6 +516,7 @@ export function startSky() {
 
 	// the plain version, and what the stylesheet fades the page's end into
 	const paint = () => {
+		if (renderer) frame.look = linearLook(shown, renderer.colorSpace);
 		const top = mix(shown.zenith, shown.cloudDark, nums.cover * 0.85);
 		const lowSky = mix(shown.horizon, shown.cloudDark, nums.cover * 0.7);
 		root.style.setProperty("--sky-top", css(mix(top, shown.fogTint, nums.fog * 0.7)));
@@ -524,9 +534,11 @@ export function startSky() {
 		root.style.setProperty("--daylight", nums.day.toFixed(3));
 	};
 
-	const starry = () => look.stars > 0.05 && now.cover < 0.97 && now.fog < 0.85;
+	// Only change resolution once the stars have faded away or just
+	// before they appear. A change of forecast can arrive mid-transition.
+	const starry = () => starsVisible(shown, nums);
 	const moving = () =>
-		!reduceMotion.matches && (now.cover > 0.02 || now.fog > 0 || starry());
+		!reduceMotion.matches && (nums.cover > 0.01 || nums.fog > 0 || starry());
 
 	// How many pixels the canvas is drawn at, across and down.
 	const sizeOf = () => {
@@ -604,7 +616,6 @@ export function startSky() {
 		frame.left = left;
 		frame.driftX = driftX;
 		frame.driftY = driftY;
-		frame.look = shown;
 		frame.nums = nums;
 		if (meteor) {
 			shooting.from = meteor.from;
@@ -615,7 +626,8 @@ export function startSky() {
 		frame.flashX = flash.x;
 		frame.flashY = flash.y;
 		frame.flashLevel = flash.level;
-		frame.changing = settling;
+		frame.changing = settling || sceneChanged;
+		sceneChanged = false;
 		frame.still = reduceMotion.matches;
 		// (...and before all of the sky's off the top of the window, the
 		// cloud is, which stops short of the horizon)
@@ -631,7 +643,7 @@ export function startSky() {
 
 	const tick = (time: number) => {
 		raf = requestAnimationFrame(tick);
-		const dt = Math.min(0.25, (time - lastTick) / 1000);
+		const dt = Math.max(0, Math.min(0.25, (time - lastTick) / 1000));
 		lastTick = time;
 		// under the photo there's nothing to draw, once it's faded over
 		if (now.backdrop !== "sky") {
@@ -664,19 +676,21 @@ export function startSky() {
 				}
 			}
 		}
-		// on its way from one sky to the next: every frame of that's drawn
-		if (settling) {
-			settling = settle(dt);
-			paint();
-			dirty = true;
-		}
-		const every = live ? 1000 / level.fps : STILL_MS;
+		const every = live || settling ? 1000 / level.fps : STILL_MS;
 		// (lightning is over in a few frames: every one of them counts)
 		const flashing = flash.level > 0 || flashed;
 		flashed = flash.level > 0;
 		if (!dirty && !meteor && !flashing && time - lastDraw < every - 2) return;
-		const since = Math.min(0.25, (time - lastDraw) / 1000);
+		const since = Math.max(0, Math.min(0.25, (time - lastDraw) / 1000));
 		lastDraw = time;
+		if (settling) {
+			const was = starry();
+			// The last frame in a still sky can be quite old.
+			settling = settle(sceneChanged ? dt : since);
+			if (starry() !== was) resize();
+			paint();
+			dirty = true;
+		}
 		// The sky slides up as the page is read down, slower than the page.
 		// Far enough down a long one, all of it is off the top of the window:
 		// what shows then is the haze under the horizon, which is one colour
@@ -691,10 +705,24 @@ export function startSky() {
 		now = scene();
 		look = lookOf(now);
 		goal = numbersOf(now);
+		// A departing layer keeps its shape until it has evaporated. A
+		// new layer starts with its own shape while still transparent.
+		// This also handles a change of mind partway through clearing.
+		const shape = (cover: "lowCover" | "midCover" | "highCover", keys: (keyof Numbers)[]) => {
+			for (const key of keys) {
+				if (goal[cover] <= 0.01) goal[key] = nums[key];
+				else if (nums[cover] <= 0.01) nums[key] = goal[key];
+			}
+		};
+		shape("lowCover", ["puff", "soft", "size", "thick"]);
+		shape("midCover", ["midCells"]);
+		shape("highCover", ["fibre", "grain"]);
+		sceneChanged = true;
 		// (tick() takes it from here; with nothing ticking, it's there at once)
+		if (!settling) elapsed = 0;
 		settling = true;
 		if (!raf) {
-			settle(1e6);
+			settling = settle(1e6);
 			paint();
 		}
 		if (starry() !== was) resize();
@@ -738,6 +766,7 @@ export function startSky() {
 	window.addEventListener("resize", resize);
 	window.addEventListener("weatherchange", onWeather);
 	window.addEventListener("gpuquality", onQuality);
+	wide.addEventListener("change", onQuality);
 	window.addEventListener("webgpulost", onDeviceLost);
 	document.addEventListener("visibilitychange", onVisibility);
 	reduceMotion.addEventListener("change", onMotionPref);
@@ -746,6 +775,7 @@ export function startSky() {
 	window.__sky = () => ({
 		drawing,
 		backend: renderer?.backend ?? null,
+		colorSpace: renderer?.colorSpace ?? null,
 		canvas: renderer ? [renderer.canvas.width, renderer.canvas.height] : null,
 		css: [cssW, cssH],
 		fps: level.fps,
@@ -759,6 +789,7 @@ export function startSky() {
 		window.removeEventListener("resize", resize);
 		window.removeEventListener("weatherchange", onWeather);
 		window.removeEventListener("gpuquality", onQuality);
+		wide.removeEventListener("change", onQuality);
 		window.removeEventListener("webgpulost", onDeviceLost);
 		document.removeEventListener("visibilitychange", onVisibility);
 		reduceMotion.removeEventListener("change", onMotionPref);

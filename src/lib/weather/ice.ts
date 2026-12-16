@@ -16,7 +16,7 @@
 // than the gap under the tile. They grow slowly, and when the freezing
 // rain stops they go the same way.
 
-import type { Air, Surface } from "./falling";
+import type { Air, Scatter, Surface } from "./falling";
 
 const DENSITY = 1 / 15000; // pellets per px² of canvas, in a moderate fall
 const MAX_PELLETS = 260;
@@ -103,6 +103,16 @@ export function createIce() {
 			glazing = glaze;
 		},
 
+		shed(s: Surface, scatter: Scatter) {
+			const g = glazes.get(s.el);
+			if (!g || g.grown <= 0) return;
+			for (const icicle of g.icicles) {
+				const length = 7 * icicle.len * g.grown;
+				if (length >= 0.8) scatter(s.left + icicle.at * g.width, s.bottom + length, icicle.w);
+			}
+			g.grown = 0;
+		},
+
 		active: () => amount > 0 || pellets.length > 0 || glazing || iced,
 
 		step(air: Air) {
@@ -121,29 +131,36 @@ export function createIce() {
 			let kept = 0;
 			for (const p of pellets) {
 				let gone = false;
-				if (p.rest > 0) {
-					// lying on its tile, going where the tile goes
-					p.rest -= dt;
-					const s = p.surface;
-					if (!s || s.gone || p.rest <= 0) gone = true;
-					else {
-						p.x += s.left - s.prevLeft;
-						p.y = s.top - p.r;
+				const edge = p.surface;
+				const prevY = p.y;
+				if (edge && !edge.gone) {
+					// A bounce travels with the edge that launched it.
+					p.x += edge.left - edge.prevLeft;
+					p.y += edge.top - edge.prevTop;
+					if (edge.turning) {
+						p.surface = null;
+						p.rest = 0;
+						p.vx = (Math.random() - 0.5) * SCATTER;
+						p.vy = -60 - Math.random() * 90;
 					}
+				}
+				if (edge?.gone) gone = true;
+				else if (p.rest > 0) {
+					p.rest -= dt;
+					if (p.rest <= 0) gone = true;
 				} else {
-					const prevY = p.y;
 					if (p.bounces > 0) p.vy += GRAVITY * dt;
 					p.y += p.vy * dt;
-					p.x += (p.vx + (p.bounces ? 0 : drift)) * dt - air.panned * 0.5;
+					p.x += (p.vx + (p.bounces ? 0 : drift)) * dt - (edge ? 0 : air.panned * 0.5);
 					if (p.vy > 0) {
 						for (const s of air.surfaces) {
 							if (p.x < s.left || p.x > s.right) continue;
 							if (prevY - s.prevTop >= 0 || p.y - s.top < 0 || p.y > s.bottom) continue;
+							p.surface = s;
 							p.bounces++;
 							const back = p.vy * (BOUNCE[0] + Math.random() * (BOUNCE[1] - BOUNCE[0]));
 							if (p.bounces > MAX_BOUNCES || back < 70) {
 								p.rest = p.restFor = REST_S[0] + Math.random() * (REST_S[1] - REST_S[0]);
-								p.surface = s;
 								p.vx = p.vy = 0;
 							} else {
 								p.vy = -back;
@@ -180,63 +197,63 @@ export function createIce() {
 			shown += (target - shown) * Math.min(1, dt * (air.busy ? 14 : 5));
 		},
 
-		draw(ctx: CanvasRenderingContext2D, air: Air) {
+		draw(ctx: CanvasRenderingContext2D, ground: CanvasRenderingContext2D, air: Air) {
 			const dim = 0.7 + 0.3 * air.day;
 
 			if (iced && shown > 0.01) {
 				const unit = Math.min(1.5, Math.max(0.75, air.viewH / 900));
 				const reach = 7 * unit; // the longest icicle: just short of the next tile
 				// the skin on top
-				ctx.strokeStyle = "rgb(214, 232, 255)";
-				ctx.lineWidth = 1.25;
-				ctx.lineCap = "round";
+				ground.strokeStyle = "rgb(214, 232, 255)";
+				ground.lineWidth = 1.25;
+				ground.lineCap = "round";
 				for (const s of air.surfaces) {
 					if (s.nested) continue;
 					const g = glazes.get(s.el);
 					if (!g || g.grown <= 0.01) continue;
-					ctx.globalAlpha = 0.5 * g.grown * shown * dim;
-					ctx.beginPath();
-					ctx.moveTo(s.left + 1, s.top - 0.4);
-					ctx.lineTo(s.right - 1, s.top - 0.4);
-					ctx.stroke();
+					ground.globalAlpha = 0.5 * g.grown * shown * dim;
+					ground.beginPath();
+					ground.moveTo(s.left + 1, s.top - 0.4);
+					ground.lineTo(s.right - 1, s.top - 0.4);
+					ground.stroke();
 				}
 				// the icicles under it
-				ctx.fillStyle = "rgb(204, 226, 255)";
+				ground.fillStyle = "rgb(204, 226, 255)";
 				for (const s of air.surfaces) {
 					if (s.nested) continue;
 					const g = glazes.get(s.el);
 					if (!g || g.grown <= 0.01) continue;
 					const width = s.right - s.left;
-					ctx.globalAlpha = 0.6 * shown * dim;
-					ctx.beginPath();
+					ground.globalAlpha = 0.6 * shown * dim;
+					ground.beginPath();
 					for (const icicle of g.icicles) {
 						const x = s.left + icicle.at * width;
 						const len = reach * icicle.len * g.grown;
 						if (len < 0.8) continue;
 						const half = (icicle.w / 2) * Math.min(1, 0.4 + g.grown);
-						ctx.moveTo(x - half, s.bottom);
-						ctx.lineTo(x + half, s.bottom);
+						ground.moveTo(x - half, s.bottom);
+						ground.lineTo(x + half, s.bottom);
 						// (not quite a triangle: an icicle's sides are a little hollow)
-						ctx.quadraticCurveTo(x + half * 0.25, s.bottom + len * 0.45, x, s.bottom + len);
-						ctx.quadraticCurveTo(x - half * 0.25, s.bottom + len * 0.45, x - half, s.bottom);
+						ground.quadraticCurveTo(x + half * 0.25, s.bottom + len * 0.45, x, s.bottom + len);
+						ground.quadraticCurveTo(x - half * 0.25, s.bottom + len * 0.45, x - half, s.bottom);
 					}
-					ctx.fill();
+					ground.fill();
 					// glints, coming and going
-					ctx.fillStyle = "#fff";
+					ground.fillStyle = "#fff";
 					for (const glint of g.glints) {
 						const a = Math.max(0, Math.sin(air.time * glint.rate + glint.phase)) ** 6;
 						if (a < 0.05) continue;
-						ctx.globalAlpha = a * 0.9 * g.grown * shown * dim;
+						ground.globalAlpha = a * 0.9 * g.grown * shown * dim;
 						const x = s.left + glint.at * width;
-						ctx.fillRect(x - 1.5, s.top - 1, 3, 1);
-						ctx.fillRect(x - 0.5, s.top - 2, 1, 3);
+						ground.fillRect(x - 1.5, s.top - 1, 3, 1);
+						ground.fillRect(x - 0.5, s.top - 2, 1, 3);
 					}
-					ctx.fillStyle = "rgb(204, 226, 255)";
+					ground.fillStyle = "rgb(204, 226, 255)";
 				}
 			}
 
 			if (pellets.length) {
-				ctx.fillStyle = "rgb(236, 243, 255)";
+				ground.fillStyle = ctx.fillStyle = "rgb(236, 243, 255)";
 				ctx.strokeStyle = "rgb(236, 243, 255)";
 				ctx.lineCap = "round";
 				// what's falling is a streak (it's quick), what's bounced or
@@ -252,14 +269,15 @@ export function createIce() {
 				}
 				for (const p of pellets) {
 					if (p.rest <= 0 && p.bounces === 0) continue;
-					ctx.globalAlpha =
+					const target = p.surface ? ground : ctx;
+					target.globalAlpha =
 						(p.rest > 0 ? Math.min(1, (p.rest / p.restFor) * 2) : 1) * 0.9 * dim * inAir;
-					ctx.beginPath();
-					ctx.arc(p.x, p.y, p.r, 0, 6.283);
-					ctx.fill();
+					target.beginPath();
+					target.arc(p.x, p.y, p.r, 0, 6.283);
+					target.fill();
 				}
 			}
-			ctx.globalAlpha = 1;
+			ctx.globalAlpha = ground.globalAlpha = 1;
 		},
 
 		clear() {

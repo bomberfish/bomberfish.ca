@@ -12,9 +12,14 @@ export interface Surface {
 	prevLeft: number;
 	/** Dropped from the page (a route change, mostly). */
 	gone: boolean;
+	/** Neither face is available for landings while the tile is turning. */
+	turning: boolean;
 	/** Inside another surface: what settles on it would show through that one. */
 	nested: boolean;
 }
+
+/** Throw a piece of the snow or ice on a turning edge into the air. */
+export type Scatter = (x: number, y: number, size: number) => void;
 
 /** The canvas, in window coordinates, and the air over it this frame. */
 export interface Air {

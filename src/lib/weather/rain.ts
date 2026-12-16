@@ -1,83 +1,39 @@
-// Minimal rain, loosely after the iOS Weather app: thin slanted streaks in
-// screen space that splash on the top edges of the page's tiles. Hit testing
-// is done relative to each card's own motion, so scrolling a card up into
-// the rain splashes too, not just drops falling onto a still card.
-//
-// Cards don't stop rain outright: each one a drop crosses soaks up part of
-// its strength (splashing in proportion) and it carries on, fainter, until
-// a few cards later there's nothing left of it.
-//
-// Like Weather, there's also a denser, fainter, slower back layer that
-// ignores the cards entirely (it reads as rain further away), only some
-// hits splash, and splash droplets hang around for a second or so: a small
-// arc up, then they settle back on the edge they came from and fade.
-//
-// Rain that misses every card just falls out of the bottom of the window:
-// the page has no ground for it to land on.
-//
-// Now and then there's lightning (src/lib/weather/lightning.ts). It's drawn here,
-// into the same canvas and behind the rain, which catches its light.
-//
-// The rain has depth. When the home page's panorama pans, the rain goes
-// the same way, but by less than the tiles do, and by less still the
-// further off a drop is: the far layer hardly more than the photo behind
-// it, the nearest drops of the front layer more than half as far as the
-// tiles. That's all a pan does to it: it's the camera moving, not the rain,
-// so every streak keeps the angle it's falling at.
+// Rain and the surfaces it lands on. The streaks (streaks.ts) run in a
+// worker where possible, in front of the lightning. The particles that
+// land on the page live here, alongside snow and ice, so their edges track
+// the DOM through scrolls, pans, flips and page transitions.
 
 import type { Air, Surface } from "./falling";
 import { gpuQuality, startGpu, type Quality } from "./gpu";
 import { createIce } from "./ice";
 import { scene, type Scene } from "./index";
-import { createLightning, type Sky } from "./lightning";
+import { createLightning, flash, type Sky } from "./lightning";
+import { createSettledLayer, MARGIN } from "./settled";
 import { createSnow } from "./snow";
+import { createStreaks, type Hit, type RainFrame } from "./streaks";
 
 // Anything that reads as a solid panel the rain can land on: tiles first
 // of all (a date tile on the blog list is one too).
 const SURFACES =
-	".tile, .background-container, .buttons-section, .blog-date, .blog-year, .rain-surface";
+	".tile, .background-container, .blog-date, .blog-year, .rain-surface";
 
-// How much rain, how it leans and whether there's lightning are the
-// weather's doing (src/lib/weather/index.ts): a drizzle is a few fine slow
-// drops, a downpour twice the usual number, longer and faster, and the
-// lean is the wind's, gusts and all. Snow and ice fall in the same canvas
-// (snow.ts, ice.ts), on the same tiles.
-const DENSITY = 1 / 100; // drops per px² of viewport, in moderate rain
-const MAX_DROPS = 180; // ...and at most, in moderate rain
-const DROPS_LIMIT = 360; // at most, in any
-// ...and all of that (and the snow and the ice) by how much the machine
-// can take: gpu.ts sizes up its graphics card, which is as good a measure
-// as there is of the rest of it. The sky's drawn to the same scale.
+interface Panel extends Surface {
+	id: number;
+	flipper: Element | null;
+	back: boolean;
+}
+
 const PLENTY: Record<Quality, number> = { low: 0.5, medium: 0.75, high: 1 };
 const WIND_PER_KMH = 1 / 110; // slant (horizontal px per vertical px) per km/h of wind
 const MAX_SLANT = 0.7;
 const WIND_RANGE = 0.07; // ± slant from the mouse's x position
 const WIND_EASE = 2; // per second, how quickly the slant follows the mouse
-const ABSORB = 0.5; // share of a drop's remaining strength each card takes
-const MIN_STRENGTH = 0.15; // below this the drop is spent (about 3 cards)
-const MAX_SPLASHES_PER_FRAME = 24; // keeps a fast scroll from turning into fireworks
 // splash droplets alive at once; only a memory backstop, normal rain
 // stays well under it
 const MAX_PARTICLES = 1500;
 // how much brighter the rain gets in a flash of lightning, at its height
 const RAIN_LIT = 2.2;
 
-// Parallax with the panorama ([data-m-pano], see bindPano in metro-dreamland):
-// how far a drop goes for each px the panorama pans, from the furthest
-// drops of a layer to its nearest. The photo behind does 0.25 at most, the
-// page's title 0.6, the tiles 1.
-const PAN_BACK: [number, number] = [0.27, 0.36];
-const PAN_FRONT: [number, number] = [0.42, 0.62];
-
-// back layer: no collisions, so it's just a moving batch of lines
-const BACK_DENSITY = 1 / 2000;
-const BACK_MAX_DROPS = 1300;
-const BACK_MAX_ALPHA = 0.12;
-
-// splashes, after Weather: only some hits splash, and the droplets live
-// ~1-1.8s. Speeds are fractions of the viewport height so it looks the
-// same on any screen.
-const SPLASH_CHANCE = 0.15;
 const SPLASH_SPEED = 0.09; // launch, viewport heights/s (+ up to 0.01)
 const SPLASH_SPREAD = 0.9; // radians either side of straight up
 const GRAVITY = 0.5; // viewport heights/s²
@@ -87,30 +43,10 @@ const SPLASH_ORPHAN_LIFE = 0.15; // s; what's left of one whose card went
 // browser recompute any backdrop-filter sitting over it (the top blur
 // strip, the cards), so on 120Hz+ screens this halves that work too.
 const FRAME_MS = 1000 / 60;
-// Drops/splashes are drawn in a handful of alpha buckets, one stroke/fill
+// Splashes are drawn in a handful of alpha buckets, one stroke/fill
 // call each, instead of one call per drop with its own globalAlpha.
-const ALPHA_STEPS = 8;
-const DROP_MAX_ALPHA = 0.3; // 0.08 + 0.22, see resetDrop
+const ALPHA_STEPS = 4;
 const SPLASH_MAX_ALPHA = 0.45; // 0.9 * ABSORB
-
-interface BackDrop {
-	x: number;
-	y: number;
-	speed: number;
-	len: number;
-	pan: number; // px it moves per px the panorama pans
-	bucket: number; // alpha bucket, fixed per drop
-}
-
-interface Drop {
-	x: number;
-	y: number; // tip (bottom end) of the streak
-	speed: number; // px/s
-	len: number;
-	alpha: number;
-	pan: number; // px it moves per px the panorama pans
-	strength: number; // 1 = untouched, drops by ABSORB per card crossed
-}
 
 interface Splash {
 	x: number;
@@ -155,14 +91,17 @@ export function startRain() {
 	let originY = 0;
 	let viewH = 0; // the actual window height, for speeds
 	let color = "";
-	const back: BackDrop[] = [];
-	const drops: Drop[] = [];
-	const dropBucket = new Uint8Array(DROPS_LIMIT);
+	let nextId = 0;
+	const localStreaks = createStreaks();
+	let worker: Worker | null = null;
+	let streakCanvas: HTMLCanvasElement | null = null;
+	let useWorker = typeof Worker === "function" && typeof canvas.transferControlToOffscreen === "function";
+	let pan = 0;
 	const splashes: Splash[] = [];
 	const spare: Splash[] = []; // dead splash droplets, reused
 	const splashBucket = new Uint8Array(MAX_PARTICLES);
-	const visible: Surface[] = [];
-	let surfaces: Surface[] = [];
+	const visible: Panel[] = [];
+	let surfaces: Panel[] = [];
 	let surfacesDirty = true;
 	let rafId: number | null = null;
 	let lastDraw = 0; // for dt
@@ -179,16 +118,12 @@ export function startRain() {
 		dpr: 1,
 		view: { x: 0, y: 0, w: 0, h: 0 },
 	};
-	// the weather, and what it makes of the rain: how fast and how long the
-	// drops are (drizzle is slow and fine, a downpour neither)
 	let weather: Scene = scene();
-	let fast = 1;
-	let long = 1;
 	// how much rain there is right now: it follows the weather's amount over
 	// a second or two, so a shower comes on and eases off rather than
 	// switching
 	let raining = weather.rain;
-	let seeded = false; // the first lot of drops is spread down the window; later ones come in at the top
+	const settled = createSettledLayer();
 	const snow = createSnow();
 	const ice = createIce();
 	const air: Air = {
@@ -211,40 +146,9 @@ export function startRain() {
 	// the slant: the wind's, plus the mouse's lean
 	let wind = 0.1;
 	let lean = 0;
-	// where drops come in, and go round: wide enough of the canvas, on the
-	// side the wind's from, that the slant still fills the far corner
-	let leftmost = 0;
-	let span = 1;
 	// the panorama, if this page has one, and where it was last frame
 	let pano: Element | null = null;
 	let panoAt = 0;
-
-	// depth 0 = far (slow, short, faint), 1 = near. Reuses the object so
-	// respawning doesn't allocate every frame.
-	const resetDrop = (d: Drop, y: number) => {
-		const depth = Math.random();
-		d.x = leftmost + Math.random() * span;
-		d.y = y;
-		d.speed = (700 + depth * 700) * fast;
-		d.len = (8 + depth * 14) * long;
-		d.alpha = 0.08 + depth * 0.22;
-		d.pan = PAN_FRONT[0] + depth * (PAN_FRONT[1] - PAN_FRONT[0]);
-		d.strength = 1;
-		return d;
-	};
-	const newDrop = (y: number) => resetDrop({} as Drop, y);
-
-	// roughly half the speed of the front layer, shorter and fainter
-	const resetBack = (d: BackDrop, y: number) => {
-		const depth = Math.random();
-		d.x = leftmost + Math.random() * span;
-		d.y = y;
-		d.speed = (380 + depth * 300) * fast;
-		d.len = (4 + depth * 6) * long;
-		d.pan = PAN_BACK[0] + depth * (PAN_BACK[1] - PAN_BACK[0]);
-		d.bucket = Math.floor(Math.random() * (ALPHA_STEPS / 2));
-		return d;
-	};
 
 	// The canvas's size and place, and then how much is falling in it.
 	const resize = () => {
@@ -257,8 +161,10 @@ export function startRain() {
 		originX = rect.left;
 		originY = rect.top;
 		viewH = window.innerHeight;
-		canvas.width = Math.round(width * dpr);
-		canvas.height = Math.round(height * dpr);
+		const w = Math.round(width * dpr);
+		const h = Math.round(height * dpr);
+		if (canvas.width !== w) canvas.width = w;
+		if (canvas.height !== h) canvas.height = h;
 		ctx.setTransform(dpr, 0, 0, dpr, -originX * dpr, -originY * dpr);
 		sky.x = originX;
 		sky.y = originY;
@@ -267,51 +173,11 @@ export function startRain() {
 		sky.dpr = dpr;
 		// computed `color` resolves var()/calc() into an rgb() canvas accepts
 		color = getComputedStyle(canvas).color;
-
-		populate();
-	};
-
-	// As much rain as the weather has (and as fits). Not a resize: new
-	// weather mustn't re-measure the canvas, or wipe it.
-	const populate = () => {
 		air.x = originX;
 		air.y = originY;
 		air.w = width;
 		air.h = height;
 		air.viewH = viewH;
-		edges();
-
-		// drizzle is fine and slow; heavy rain is long and fast
-		const rain = raining;
-		fast = weather.drizzle ? 0.5 : 0.82 + 0.2 * Math.min(2, rain);
-		long = weather.drizzle ? 0.42 : 0.7 + 0.32 * Math.min(2, rain);
-		const amount = (weather.drizzle ? rain * 1.4 : rain) * air.plenty;
-
-		const target = Math.min(
-			DROPS_LIMIT,
-			Math.round(Math.min(MAX_DROPS, width * height * DENSITY) * amount)
-		);
-		while (drops.length < target)
-			drops.push(newDrop(originY + (seeded ? -Math.random() : Math.random()) * height));
-		drops.length = target;
-
-		const backTarget = Math.min(
-			BACK_MAX_DROPS,
-			Math.round(width * height * BACK_DENSITY * amount)
-		);
-		while (back.length < backTarget)
-			back.push(
-				resetBack({} as BackDrop, originY + (seeded ? -Math.random() : Math.random()) * height)
-			);
-		back.length = backTarget;
-		seeded = true;
-	};
-
-	// Where drops start and wrap, for the slant there is now.
-	const edges = () => {
-		const reach = height * (Math.abs(wind) + WIND_RANGE);
-		leftmost = wind >= 0 ? originX - reach : originX;
-		span = width + reach;
 	};
 
 	// Cards come and go with route changes; re-query lazily on DOM changes,
@@ -320,6 +186,27 @@ export function startRain() {
 		surfacesDirty = true;
 	});
 	observer.observe(document.body, { childList: true, subtree: true });
+
+	// A released bead, chip of ice or clump of powder no longer has a
+	// floor. It can fall through the gap left by the turning face.
+	const release = (p: Splash) => {
+		p.surface = null;
+		p.floor = Infinity;
+		p.vx += (Math.random() - 0.5) * 105 + wind * 120;
+		p.vy -= 12 + Math.random() * 46;
+		p.life = p.maxLife = 0.43 + Math.random() * 0.46;
+	};
+	const scatter = (x: number, y: number, size: number) => {
+		if (splashes.length >= MAX_PARTICLES) return;
+		const p = spare.pop() ?? ({} as Splash);
+		p.x = x;
+		p.y = y;
+		p.size = size;
+		p.vx = p.vy = 0;
+		p.alpha = SPLASH_MAX_ALPHA;
+		release(p);
+		splashes.push(p);
+	};
 
 	const updateSurfaces = () => {
 		if (surfacesDirty) {
@@ -330,11 +217,16 @@ export function startRain() {
 				pano = el;
 				panoAt = el ? el.scrollLeft : 0;
 			}
+			settled.attach(pano);
 			const prev = new Map(surfaces.map((s) => [s.el, s]));
 			for (const s of surfaces) s.gone = true;
 			surfaces = Array.from(document.querySelectorAll(SURFACES)).map((el) => {
 				const s = prev.get(el) ?? {
+					id: ++nextId,
 					el,
+					flipper: el.querySelector(":scope > .tile-flipper"),
+					back: el.classList.contains("is-flipped"),
+					turning: false,
 					left: 0,
 					right: 0,
 					top: 0,
@@ -350,12 +242,30 @@ export function startRain() {
 		}
 		for (const s of surfaces) {
 			const r = s.el.getBoundingClientRect();
-			s.prevTop = Number.isNaN(s.prevTop) ? r.top : s.top;
-			s.prevLeft = Number.isNaN(s.prevLeft) ? r.left : s.left;
+			const first = Number.isNaN(s.prevTop);
+			s.prevTop = first ? r.top : s.top;
+			s.prevLeft = first ? r.left : s.left;
 			s.left = r.left;
 			s.right = r.right;
 			s.top = r.top;
 			s.bottom = r.bottom;
+			// Both live tiles and project tiles switch class at the start
+			// of a Web Animation on the inner flipper. The outer rectangle
+			// never moves. Follow the actual animation through reversals.
+			if (s.flipper) {
+				const back = s.el.classList.contains("is-flipped");
+				if (!s.turning && (back !== s.back || (first && s.flipper.getAnimations().length))) {
+					snow.shed(s, scatter);
+					ice.shed(s, scatter);
+					s.turning = true;
+				}
+				s.back = back;
+				if (s.turning && !s.flipper.getAnimations().length) {
+					s.turning = false;
+					s.prevTop = s.top;
+					s.prevLeft = s.left;
+				}
+			}
 		}
 	};
 
@@ -378,6 +288,66 @@ export function startRain() {
 		}
 	};
 
+	// Hits come back relative to the tile. It may have moved, turned
+	// or gone away between the worker drawing a drop and us seeing it.
+	const land = (hits: Hit[]) => {
+		for (const hit of hits) {
+			const s = visible.find((surface) => surface.id === hit.id);
+			if (s && !s.turning && !s.gone && hit.offset <= s.right - s.left)
+				splash(s.left + hit.offset, s.top, hit.amount, s);
+		}
+	};
+	const stopWorker = () => {
+		worker?.terminate();
+		worker = null;
+		streakCanvas?.remove();
+		streakCanvas = null;
+	};
+	const fallback = () => {
+		stopWorker();
+		useWorker = false;
+	};
+	const startWorker = () => {
+		try {
+			streakCanvas = document.createElement("canvas");
+			streakCanvas.className = "rain-canvas rain-streaks";
+			streakCanvas.setAttribute("aria-hidden", "true");
+			canvas.after(streakCanvas);
+			const offscreen = streakCanvas.transferControlToOffscreen();
+			worker = new Worker(new URL("./rainWorker.ts", import.meta.url), { type: "module" });
+			worker.onmessage = ({ data }: MessageEvent<Hit[]>) => land(data);
+			worker.onerror = fallback;
+			worker.postMessage(offscreen, [offscreen]);
+		} catch {
+			fallback();
+		}
+	};
+
+	const edges: RainFrame["edges"] = [];
+	const streaks = (dt: number) => {
+		if (!worker && useWorker) startWorker();
+		let n = 0;
+		for (const s of visible) {
+			if (s.left > width + originX || s.right < originX) continue;
+			const edge = edges[n++] ??= { id: 0, left: 0, right: 0, top: 0, bottom: 0, prevTop: 0 };
+			edge.id = s.id;
+			edge.left = s.left;
+			edge.right = s.right;
+			edge.top = s.top;
+			edge.bottom = s.bottom;
+			edge.prevTop = s.prevTop;
+		}
+		edges.length = n;
+		const frame: RainFrame = {
+			x: originX, y: originY, w: width, h: height, dpr: sky.dpr,
+			amount: raining, plenty: air.plenty, drizzle: weather.drizzle,
+			wind, pan, color, day: air.day, flash: flash.level,
+			flashX: flash.x * viewH, flashY: flash.y * viewH, edges,
+		};
+		if (worker) worker.postMessage(frame);
+		else land(localStreaks(ctx, frame, dt));
+	};
+
 	const tick = (now: number) => {
 		rafId = requestAnimationFrame(tick);
 
@@ -386,7 +356,7 @@ export function startRain() {
 		const since = now - frameClock;
 		if (since < FRAME_MS - 2) return;
 		frameClock = now - Math.min(Math.max(since - FRAME_MS, 0), FRAME_MS);
-		const dt = Math.min((now - lastDraw) / 1000, 0.05);
+		const dt = Math.max(0, Math.min((now - lastDraw) / 1000, 0.05));
 		lastDraw = now;
 
 		// splashes whose card has gone ride along with the page as it scrolls
@@ -396,7 +366,7 @@ export function startRain() {
 		if (raining !== weather.rain) {
 			const left = weather.rain - raining;
 			raining += Math.sign(left) * Math.min(Math.abs(left), dt * 1.1);
-			populate();
+			if (!raining) stopWorker();
 		}
 		// the wind: somewhere between its steady speed and its gusts, which
 		// come and go over a few seconds
@@ -412,15 +382,18 @@ export function startRain() {
 		const slant =
 			Math.max(-MAX_SLANT, Math.min(MAX_SLANT, blowing * WIND_PER_KMH)) + lean;
 		wind += (slant - wind) * Math.min(1, dt * WIND_EASE);
-		edges();
 
 		const bottom = originY + height; // of the canvas, in viewport coords
 
 		// nothing coming down, nothing lying, no lightning due: leave the
 		// canvas empty and the page alone
-		const falling = drops.length > 0 || back.length > 0 || splashes.length > 0;
+		const falling = raining > 0 || splashes.length > 0;
 		if (!falling && !snow.active() && !ice.active() && weather.lightning <= 0 && lightning.level() === 0) {
-			if (!cleared) ctx.clearRect(originX, originY, width, height);
+			if (!cleared) {
+				ctx.clearRect(originX, originY, width, height);
+				settled.remove();
+				surfacesDirty = true;
+			}
 			cleared = true;
 			return;
 		}
@@ -437,51 +410,10 @@ export function startRain() {
 			if (Math.abs(at - panoAt) < width) panned = at - panoAt;
 			panoAt = at;
 		}
-		// drops panned off one side come back on the other, so there's as
-		// much rain after as before. (The same goes for one the wind carries
-		// off the far side: it's out of sight either way.)
-		const rightmost = leftmost + span;
+		pan += panned;
 		visible.length = 0;
 		for (const s of surfaces) {
-			if (s.bottom > originY && s.top < bottom && s.right > s.left) visible.push(s);
-		}
-
-		let splashBudget = MAX_SPLASHES_PER_FRAME;
-		for (const d of drops) {
-			const prevY = d.y;
-			const dy = d.speed * dt;
-			d.y += dy;
-			d.x += dy * wind - panned * d.pan;
-			if (d.x < leftmost) d.x += span;
-			else if (d.x >= rightmost) d.x -= span;
-
-			for (const s of visible) {
-				if (d.x < s.left || d.x > s.right) continue;
-				// position relative to the card's top edge, then and now; only
-				// crossing it counts, so a card sliding over a drop leaves it be
-				const before = prevY - s.prevTop;
-				const after = d.y - s.top;
-				if (before >= 0 || after < 0 || d.y > s.bottom) continue;
-				const lost = d.strength * ABSORB;
-				d.strength -= lost;
-				if (splashBudget > 0 && Math.random() < SPLASH_CHANCE) {
-					splashBudget--;
-					splash(d.x, s.top, lost, s);
-				}
-			}
-
-			if (d.strength < MIN_STRENGTH || d.y - d.len > bottom) {
-				resetDrop(d, originY - Math.random() * 40);
-			}
-		}
-
-		for (const d of back) {
-			const dy = d.speed * dt;
-			d.y += dy;
-			d.x += dy * wind - panned * d.pan;
-			if (d.x < leftmost) d.x += span;
-			else if (d.x >= rightmost) d.x -= span;
-			if (d.y - d.len > bottom) resetBack(d, originY - Math.random() * 40);
+			if (!s.turning && s.bottom > originY - MARGIN && s.top < bottom + MARGIN && s.right > s.left) visible.push(s);
 		}
 
 		// update splashes and compact the survivors in place
@@ -490,7 +422,12 @@ export function startRain() {
 		for (const p of splashes) {
 			p.life -= dt;
 			const s = p.surface;
-			if (s && (s.gone || s.right <= s.left)) {
+			if (s?.turning) {
+				p.x += s.left - s.prevLeft;
+				p.y += s.top - s.prevTop;
+				p.alpha *= Math.max(0, p.life / p.maxLife);
+				release(p);
+			} else if (s && (s.gone || s.right <= s.left)) {
 				// its card's gone (or hidden): don't leave droplets hanging
 				// where it was, over whatever's there now (a new page's title)
 				p.surface = null;
@@ -502,12 +439,12 @@ export function startRain() {
 			}
 			// the rest stick to their card, scrolling or not (layout shifts),
 			// sideways too: the home page's tiles pan under the rain
-			const shift = p.surface ? p.surface.top - p.surface.prevTop : -scrollDelta;
+			const shift = p.surface ? p.surface.top - p.surface.prevTop : p.floor === Infinity ? 0 : -scrollDelta;
 			p.floor += shift;
 			p.y += shift;
 			if (p.surface) p.x += p.surface.left - p.surface.prevLeft;
 			if (p.vx !== 0 || p.vy !== 0) {
-				p.vy += gravity * dt;
+				p.vy += gravity * (p.floor === Infinity ? 1.8 : 1) * dt;
 				p.x += p.vx * dt;
 				p.y += p.vy * dt;
 				// back down on the edge: stop there and just fade out
@@ -530,6 +467,7 @@ export function startRain() {
 		snow.step(air);
 		ice.step(air);
 
+		const grounded = settled.begin(width, height, sky.dpr);
 		ctx.clearRect(originX, originY, width, height);
 
 		// lightning first, so the rain falls in front of it; and while the
@@ -546,75 +484,42 @@ export function startRain() {
 		lightning.draw(ctx, now, sky);
 		const lit = 1 + RAIN_LIT * lightning.level();
 
-		ctx.strokeStyle = color;
-		ctx.fillStyle = color;
+		if (raining > 0) streaks(dt);
+		grounded.fillStyle = ctx.fillStyle = color;
 
-		// back layer first, thinner, in a few fixed alpha buckets
-		ctx.lineWidth = 0.75;
-		for (let b = 0; b < ALPHA_STEPS / 2; b++) {
-			ctx.globalAlpha = Math.min(
-				1,
-				((b + 1) / (ALPHA_STEPS / 2)) * BACK_MAX_ALPHA * lit
-			);
-			ctx.beginPath();
-			for (const d of back) {
-				if (d.bucket !== b) continue;
-				ctx.moveTo(d.x - d.len * wind, d.y - d.len);
-				ctx.lineTo(d.x, d.y);
-			}
-			ctx.stroke();
-		}
-
-		ctx.lineWidth = 1;
-
-		// drops: bucket by alpha, then one path + stroke per bucket
-		for (let i = 0; i < drops.length; i++) {
-			const a = drops[i].alpha * drops[i].strength;
-			dropBucket[i] = Math.min(
-				ALPHA_STEPS - 1,
-				Math.floor((a / DROP_MAX_ALPHA) * ALPHA_STEPS)
-			);
-		}
-		for (let b = 0; b < ALPHA_STEPS; b++) {
-			ctx.globalAlpha = Math.min(1, ((b + 0.5) / ALPHA_STEPS) * DROP_MAX_ALPHA * lit);
-			ctx.beginPath();
-			for (let i = 0; i < drops.length; i++) {
-				if (dropBucket[i] !== b) continue;
-				const d = drops[i];
-				ctx.moveTo(d.x - d.len * wind, d.y - d.len);
-				ctx.lineTo(d.x, d.y);
-			}
-			ctx.stroke();
-		}
-
-		// splashes: same idea, fewer buckets
+		// Splashes and snow shaken off the tiles.
 		if (alive > 0) {
 			for (let i = 0; i < alive; i++) {
 				const p = splashes[i];
 				const a = (p.alpha * p.life) / p.maxLife;
 				splashBucket[i] = Math.min(
-					ALPHA_STEPS / 2 - 1,
-					Math.floor((a / SPLASH_MAX_ALPHA) * (ALPHA_STEPS / 2))
+					ALPHA_STEPS - 1,
+					Math.floor((a / SPLASH_MAX_ALPHA) * ALPHA_STEPS)
 				);
 			}
-			for (let b = 0; b < ALPHA_STEPS / 2; b++) {
-				ctx.globalAlpha = Math.min(
+			for (let b = 0; b < ALPHA_STEPS; b++) {
+				grounded.globalAlpha = ctx.globalAlpha = Math.min(
 					1,
-					((b + 0.5) / (ALPHA_STEPS / 2)) * SPLASH_MAX_ALPHA * lit
+					((b + 0.5) / ALPHA_STEPS) * SPLASH_MAX_ALPHA * lit
 				);
 				ctx.beginPath();
+				grounded.beginPath();
 				for (let i = 0; i < alive; i++) {
 					if (splashBucket[i] !== b) continue;
 					const p = splashes[i];
-					ctx.rect(p.x - p.size / 2, p.y - p.size, p.size, p.size);
+					const r = p.size * 0.5;
+					const target = p.surface ? grounded : ctx;
+					target.moveTo(p.x + r, p.y - r);
+					target.arc(p.x, p.y - r, r, 0, 2 * Math.PI);
 				}
 				ctx.fill();
+				grounded.fill();
 			}
 		}
-		ctx.globalAlpha = 1;
+		grounded.globalAlpha = ctx.globalAlpha = 1;
 
-		snow.draw(ctx, air);
-		ice.draw(ctx, air);
+		snow.draw(ctx, grounded, air);
+		ice.draw(ctx, grounded, air);
 	};
 
 	const start = () => {
@@ -633,6 +538,9 @@ export function startRain() {
 		snow.clear();
 		ice.clear();
 		lightning.cancel();
+		stopWorker();
+		settled.remove();
+		surfacesDirty = true;
 		canvas.hidden = true;
 	};
 
@@ -653,13 +561,11 @@ export function startRain() {
 		lightning.setRate(weather.lightning);
 		snow.set(weather.snow, weather.wet);
 		ice.set(weather.pellets, weather.hail, weather.glaze);
-		populate();
 	};
 	window.addEventListener("weatherchange", onWeather);
 	// the machine's been sized up: as much rain (snow, ice) as it can take
 	const onQuality = () => {
 		air.plenty = PLENTY[gpuQuality()];
-		populate();
 	};
 	window.addEventListener("gpuquality", onQuality);
 

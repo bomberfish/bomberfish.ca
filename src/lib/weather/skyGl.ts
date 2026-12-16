@@ -1,20 +1,62 @@
-// The sky, drawn with WebGL: one fragment shader over the whole canvas,
-// everything in it worked out per pixel, per frame. This is how all of it
-// used to be drawn. Now it's the low quality's (gpu.ts), and the medium's
+// The WebGL sky: star point sprites, then one pass for air and clouds.
+// This is the low quality's (gpu.ts), and the medium's
 // where there's no WebGPU; with WebGPU, skyGpu.ts draws the medium and the
 // high. What's drawn, and from what, is sky.ts's business: see there.
 
-import { linear, type Frame, type Rgb, type SkyRenderer } from "./skyFrame";
+import { CLOUD_END, HORIZON, starsVisible, type Frame, type Rgb, type SkyRenderer } from "./skyFrame";
+import { stars } from "./stars";
 
 const VERTEX = `
 attribute vec2 aPos;
 void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
 `;
 
+// Point sprites are enough for the small, round footprints of the stars.
+// Keep the centres in subpixel coordinates even where the driver snaps
+// gl_PointSize to integer pixels.
+const STAR_VERTEX = `
+attribute vec4 point;
+attribute vec4 tint;
+uniform vec4 extent; // target size in pixels, window size in CSS px
+uniform vec4 view;   // left, scale, seconds, wind
+varying vec2 centre;
+varying vec3 light;
+varying vec2 shape;
+void main() {
+	float scale = view.y;
+	vec2 place = vec2(point.x * max(extent.w, extent.z * 0.5) + extent.z * 0.5 - view.x, point.y * extent.w);
+	centre = place * scale;
+	gl_Position = vec4(centre / extent.xy * 2.0 - 1.0, 0.0, 1.0);
+	gl_PointSize = ceil((4.0 + 20.0 * min(1.0, point.w)) * scale);
+	float t = view.z * (1.7 + tint.a * 0.63);
+	float air = 0.08 + 0.25 * point.y * point.y + 0.12 * view.w;
+	light = tint.rgb * point.w * (1.0 + air * (sin(t + tint.a) * 0.6 + sin(t * 1.71 + tint.a * 3.0) * 0.4));
+	shape = vec2(point.z * point.z + 0.0833 / (scale * scale), point.w);
+}
+`;
+const STAR_FRAGMENT = `
+precision highp float;
+uniform vec4 view;
+varying vec2 centre;
+varying vec3 light;
+varying vec2 shape;
+void main() {
+	vec2 delta = (gl_FragCoord.xy - centre) / view.y;
+	float r2 = dot(delta, delta);
+	float core = exp(-0.5 * r2 / shape.x) * (0.24 / shape.x);
+	float wing = 1.0 / (1.0 + 0.25 * r2);
+	float halo = shape.y * (0.045 * wing * wing + 0.004 * exp(-0.035 * r2));
+	// Square root encoding keeps the faintest stars in an 8-bit texture.
+	gl_FragColor = vec4(sqrt(light * (core + halo)), 1.0);
+}
+`;
+
 const FRAGMENT = `
 precision highp float;
 
-uniform vec2 uSize;      // the canvas, CSS px
+uniform sampler2D uStarlight;
+uniform vec2 uStarSize;
+uniform vec2 uSize;      // the canvas, device px
 uniform vec2 uWin;       // the window, CSS px
 uniform float uLeft;     // where the canvas's left edge is in the window, CSS px
 uniform float uScale;    // device px drawn per CSS px
@@ -28,6 +70,7 @@ uniform float uCover, uGloom, uFog, uStars, uDay;
 uniform vec4 uLow;       // low cloud: cover, how heaped (1 cumulus, 0 a flat sheet), how soft-edged, how big
 uniform vec2 uMid;       // middle cloud: cover, how lumpy (1 altocumulus, 0 altostratus)
 uniform vec3 uHigh;      // high cloud: cover, how fibrous (cirrus), how grainy (cirrocumulus)
+uniform vec2 uRain;      // amount, slant
 uniform float uWind;     // 0 calm to 1 a gale
 uniform vec3 uGlow;      // the low sun on cloud that's high enough to still be in it
 uniform vec4 uMeteor;    // from, to
@@ -35,21 +78,16 @@ uniform float uMeteorT;  // 0..1 along it; < 0 for none
 uniform vec3 uFlash;     // lightning: where (window-heights), and how bright
 
 const float PI = 3.14159265;
-const float HORIZON = 1.04;
+const float HORIZON = ${HORIZON};
 // The cloud doesn't go all the way down to it: it's thinned out to nothing
 // by here (of the window's height, from its top), and under that there's
 // open sky to the horizon. A page's worth of cloud is a lot of cloud.
-const float CLOUD_END = 0.8;
+const float CLOUD_END = ${CLOUD_END};
 
 float hash(vec2 p) {
 	vec3 q = fract(vec3(p.xyx) * 0.1031);
 	q += dot(q, q.yzx + 33.33);
 	return fract((q.x + q.y) * q.z);
-}
-vec2 hash2(vec2 p) {
-	vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-	q += dot(q, q.yzx + 33.33);
-	return fract((q.xx + q.yz) * q.zy);
 }
 float noise(vec2 p) {
 	vec2 i = floor(p), f = fract(p);
@@ -89,21 +127,13 @@ float heightAt(float y) {
 // ...and how high in the part of it that has cloud in it: 0 where the
 // cloud ends
 float cloudHeightAt(float y) {
-	float t = max(0.0, 1.0 - y / CLOUD_END);
-	return pow(t, 1.0 / 0.72);
+	return max(0.0, 1.0 - y / CLOUD_END);
 }
 
-// where a point of the picture meets the cloud layer
+// The same tilted view of the cloud layer as skyFrame.ts.
 vec2 cloudAt(vec2 q) {
-	// (the top of the picture is well up the sky, not straight overhead:
-	// right overhead a flat layer is all one stretched-out patch)
-	float el = max(cloudHeightAt(q.y), 0.02) * PI * 0.36;
-	// (not the whole width of sky the sun and moon are placed across: a
-	// flat layer seen that wide bends into arcs at the top of the picture)
-	float span = radians(50.0) * clamp(uWin.x / uWin.y / 1.6, 0.45, 1.25);
-	float az = (q.x * uWin.y / uWin.x - 0.5) * 2.0 * span;
-	vec3 dir = vec3(sin(az) * cos(el), sin(el), cos(az) * cos(el));
-	return dir.xz / (dir.y + 0.16) * 1.9;
+	float depth = 1.0 / (1.095 - min(q.y, CLOUD_END));
+	return vec2((q.x - 0.5 * uWin.x / uWin.y) * 2.36, 1.04 + 1.67 * q.y) * depth;
 }
 
 // How much low cloud there is at a point of its layer, 0 to 1. What kind
@@ -111,15 +141,18 @@ vec2 cloudAt(vec2 q) {
 // edges, how big its masses (uLow).
 float cloud(vec2 c, float detail) {
 	float cover = uLow.x;
-	vec2 w = c + uDrift;
+	vec2 centre = vec2(0.0, 2.5);
+	vec2 w = (c - centre) * uLow.w;
 	// (a wind draws cloud out along itself)
 	w.x *= 1.0 - 0.22 * uWind;
+	w += centre + uDrift;
 	// (shapes change as they go: a second lot of noise, blowing through
 	// the first a little faster)
 	vec2 push = vec2(noise(w * 0.55 + uDrift * 0.35 + 3.1),
 	                 noise(w * 0.55 - uDrift * 0.25 + vec2(7.7, 1.3))) - 0.5;
-	vec2 at = w * 1.45 * uLow.w + push * 1.3;
+	vec2 at = w * 1.45 + push * 0.73;
 	float n = detail > 0.5 ? billows(at) : fbm3(at);
+	if (detail > 0.5) n += (fbm3(at * 3.4 + uDrift * 0.12) - 0.5) * (0.14 + 0.15 * uLow.y);
 #ifdef DETAIL
 	// (the edges are eaten into by finer stuff, as a real cloud's are: a
 	// heap's more than a sheet's, and more the harder it's blowing)
@@ -129,7 +162,7 @@ float cloud(vec2 c, float detail) {
 	float edge = mix(0.72, 0.12, cover * cover * (3.0 - 2.0 * cover) * 0.5 + cover * 0.5);
 	float d = smoothstep(edge, edge + mix(0.2, 0.46, cover) * uLow.z, n);
 	// (a sky that's all cloud has no holes in it, only thinner places)
-	return max(d, smoothstep(0.9, 1.0, cover) * (0.5 + 0.3 * n));
+	return smoothstep(0.01, 0.28, cover) * max(d, smoothstep(0.9, 1.0, cover) * (0.5 + 0.3 * n));
 }
 
 
@@ -149,14 +182,15 @@ float midCloud(vec2 c) {
 		// patches, finer and set at an angle to them, and part of the
 		// same shape (not holes cut out of it), so the heaps are whole
 		// and soft-edged and thin out towards a patch's rim.
-		float heaps = fbm3(mat2(0.8, 0.6, -0.6, 0.8) * m * 1.55 + push * 1.5 + 13.0);
+		vec2 patchPos = mat2(0.8, 0.6, -0.6, 0.8) * m * 1.55 + push * 0.76 + 13.0;
+		float heaps = fbm3(patchPos) + 0.34 * (fbm3(patchPos * 4.5) - 0.5);
 		n = mix(n, n * 0.52 + heaps * 0.48, uMid.y);
 		soft = mix(soft, 0.17, uMid.y);
 	}
 	// (mixing the two narrows the spread of values: the edge is set for that)
 	float edge = mix(0.72, 0.2, uMid.x) + 0.03 * uMid.y;
 	float d = smoothstep(edge, edge + soft, n);
-	return max(d, smoothstep(0.9, 1.0, uMid.x) * (1.0 - uMid.y) * 0.7);
+	return smoothstep(0.01, 0.28, uMid.x) * max(d, smoothstep(0.9, 1.0, uMid.x) * (1.0 - uMid.y) * 0.7);
 }
 
 // The high level: ice. A thin sheet (cirrostratus), or the sheet combed
@@ -165,49 +199,43 @@ float midCloud(vec2 c) {
 float highCloud(vec2 c) {
 	if (uHigh.x < 0.01) return 0.0;
 	vec2 h = c * 0.9 + uDrift * 0.3 + 17.0;
-	float edge = mix(0.8, 0.08, uHigh.x);
-	float sheet = smoothstep(edge, edge + 0.42, fbm3(h * 0.5));
+	float edge = mix(0.7, 0.09, uHigh.x);
+	float sheet = smoothstep(edge, edge + 0.34, fbm3(h * 0.5));
 	float kind = 0.72;
 	if (uHigh.y > 0.01) {
-		float pull = 1.9 * (1.0 + 0.9 * uWind);
-		float n = fbm3(vec2(h.x * 0.5 + h.y * 0.3, h.y * pull - h.x * 0.4) + 1.8 * noise(h * 0.7));
-		kind = mix(kind, smoothstep(0.4, 0.9, n) * 1.25, uHigh.y);
+		float pull = 5.8 + 3.3 * uWind;
+		vec2 comb = vec2(h.x * 1.74 + h.y * 0.28, (h.y - 19.0) * pull - h.x * 1.36)
+			+ vec2(0.6, 1.36) * (noise(h * 1.2) - 0.5) + noise(TURN * h * 3.6) * 0.58;
+		float n = 0.54 * fbm3(comb) + 0.31 * fbm3(comb * vec2(1.9, 4.1)) + 0.15 * noise(h * 18.0);
+		kind = mix(kind, 0.035 + smoothstep(0.32, 0.69, n) * 1.36, uHigh.y);
 	}
 	if (uHigh.z > 0.01) {
 		vec2 g = mat2(0.8, 0.6, -0.6, 0.8) * h * 9.0;
 		g += 0.8 * (vec2(noise(h * 3.1 + 2.0), noise(h * 3.1 + vec2(6.4, 1.9))) - 0.5);
-		float grains = 0.6 * noise(g) + 0.4 * noise(TURN * g * 0.93 + 4.0);
-		kind = mix(kind, smoothstep(0.4, 0.62, grains), uHigh.z);
+		float grains = 0.6 * fbm3(g) + 0.4 * fbm3(TURN * g * 2.6 + 4.0);
+		kind = mix(kind, smoothstep(0.35, 0.74, grains), uHigh.z);
 	}
-	return clamp(sheet * kind, 0.0, 1.0);
+	return smoothstep(0.01, 0.28, uHigh.x) * clamp(sheet * kind, 0.0, 1.0);
 }
 
-// stars in cells of the picture: at most one a cell, most of them faint
-vec3 stars(vec2 px, float cell, float share, float size, float low) {
-	vec2 g = floor(px / cell);
-	float pick = hash(g + cell);
-	if (pick > share) return vec3(0.0);
-	vec2 at = (0.2 + 0.6 * hash2(g * 1.7 + cell)) * cell;
-	vec2 d = px - g * cell - at;
-	float mag = pow(hash(g + 11.3), 5.0);
-	float r2 = dot(d, d);
-	float core = exp(-r2 / (size * (0.28 + 0.9 * mag)));
-	// a little flare round the brightest
-	core += mag * mag * 0.12 * exp(-sqrt(r2) / (size * 1.8));
-	float rate = 1.5 + 4.0 * hash(g + 3.7);
-	float phase = 6.283 * hash(g + 5.1);
-	// (it's moving air that makes them twinkle: more of it, more twinkling)
-	float twinkle = 1.0 + (0.14 + 0.5 * low + 0.3 * uWind) *
-		sin(uTime * rate + phase) * sin(uTime * rate * 0.37 + phase * 2.0);
-	// most stars are white; some lean blue, a few orange
-	float warmth = hash(g + 9.9);
-	vec3 tint = mix(vec3(0.78, 0.86, 1.0), vec3(1.0, 0.82, 0.62), smoothstep(0.55, 1.0, warmth));
-	tint = mix(vec3(1.0), tint, 0.7);
-	return tint * core * (0.22 + 1.6 * mag) * twinkle;
+vec3 galaxy(vec2 p) {
+	float plane = p.y + 0.64 * p.x - 0.31;
+	vec2 uv = vec2(p.x - 0.64 * p.y, plane);
+	float warp = fbm3(uv * vec2(3.2, 7.4) + 5.4) - 0.5;
+	vec2 st = uv + 0.085 * warp;
+	float knot = fbm3(st * vec2(9.0, 18.0));
+	float fine = fbm3(st * 76.8);
+	float dust = st.y + 0.07 * (knot - 0.5) + 0.022 * (fine - 0.5);
+	float lane = exp(-dust * dust * 480.0) * smoothstep(0.18, 0.64, knot + 0.38 * (fine - 0.5));
+	float band = exp(-st.y * st.y * 23.0);
+	float wisps = 0.48 * warp + 0.74 * knot + 0.4 * (fine - 0.5);
+	float light = band * (0.14 + pow(max(0.0, wisps + 0.12), 2.0)) * (1.0 - 0.92 * lane);
+	return mix(vec3(0.009, 0.036, 0.105), vec3(0.104, 0.054, 0.093), band * knot) * light;
 }
 
 void main() {
-	vec2 px = vec2(gl_FragCoord.x, uSize.y * uScale - gl_FragCoord.y) / uScale;
+	vec2 own = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y);
+	vec2 px = own / uScale;
 	// (the sky's drawn in the window's coordinates, and the canvas can start
 	// left of the window: under the iPhone Duo's side rail)
 	px.x += uLeft;
@@ -216,13 +244,21 @@ void main() {
 	float low = pow(1.0 - up, 3.0);
 	// (the same two for the cloud, which ends higher up the picture)
 	float cloudUp = cloudHeightAt(q.y);
-	float cloudLow = pow(1.0 - cloudUp, 3.0);
+	float cloudLow = pow(1.0 - cloudUp, 2.6);
 
 	// ---- the air ----
 	vec3 col = mix(uZenith, uHorizon, pow(1.0 - up, 2.4));
 	// the horizon under the sun, at either end of the day
-	float towards = exp(-pow((q.x - uSun.x) * 1.15, 2.0));
-	col = mix(col, uSunside, towards * pow(1.0 - up, 3.2) * 0.95);
+	float towards = exp(-pow(abs(q.x - uSun.x) * 1.15, 2.0));
+	col = mix(col, uSunside, towards * pow(1.0 - up, 4.0) * 0.94);
+	float twilight = clamp(uGlow.r * 3.1, 0.0, 1.0);
+	vec3 dusk = mix(vec3(0.076, 0.021, 0.17), vec3(0.42, 0.055, 0.084), towards);
+	col = mix(col, dusk, twilight * exp(-pow(abs(q.y - 0.53) * 4.2, 2.0)) * 0.66);
+	col += uGlow * exp(-distance(q, uSun) * 3.6) * 3.5;
+	col += vec3(0.026, 0.009, 0.012) * uStars * low * (1.0 - uCover);
+	vec3 haze = mix(uHorizon, mix(uCloudDark, uCloudLit, 0.3), uCover);
+	float lid = smoothstep(0.9, 1.0, uLow.x);
+	col = mix(col, haze, max(lid, smoothstep(0.55, 0.95, uCover) * (1.0 - smoothstep(0.05, 0.45, cloudUp))));
 
 	// ---- cloud, and how much of it is in the way of the light ----
 	vec2 lightAt = mix(uSun, uMoon, uByMoon);
@@ -247,7 +283,7 @@ void main() {
 		veil = mix(veil, 1.0, smoothstep(0.9, 1.0, uLow.x) * (0.55 + 0.45 * uGloom));
 	}
 	// (all of it thins out into the haze at the horizon)
-	float clear = smoothstep(0.01, 0.2, cloudUp);
+	float clear = smoothstep(0.01, 0.24, cloudUp);
 	there *= clear;
 	float mid = midCloud(c) * clear;
 	float wisp = highCloud(c) * (1.0 - 0.5 * cloudLow) * clear;
@@ -255,20 +291,22 @@ void main() {
 	// middle dims it to a disc with no glare, the ice hardly touches it
 	float midVeil = midCloud(lc);
 	veil = 1.0 - (1.0 - veil) * (1.0 - 0.72 * midVeil) * (1.0 - 0.2 * highCloud(lc));
-	float sunShows = uSunPower * (1.0 - veil * mix(0.82, 0.985, uGloom));
-	float moonShows = uMoonPower * (1.0 - veil * mix(0.7, 0.97, uGloom));
+	float sunShows = uSunPower * (1.0 - veil * 0.98);
+	float moonShows = uMoonPower * (1.0 - veil * 0.95);
 
 	// ---- stars ----
 	float moonDist = distance(q, uMoon);
 	float moonR = 0.021;
 	if (uStars > 0.01) {
-		float seen = uStars * (1.0 - there) * exp(-mid * 4.5) * (1.0 - 0.65 * wisp) * (1.0 - 0.75 * low) * (1.0 - uFog);
-		// (the moon's glare drowns the faint ones near it)
-		seen *= 1.0 - 0.6 * uMoonPower * uMoonLit * exp(-moonDist * 3.0);
-		seen *= smoothstep(moonR, moonR * 1.3, moonDist);
-		if (seen > 0.01) {
-			vec3 s = stars(px, 13.0, 0.5, 0.55, low) + stars(px + 71.0, 47.0, 0.55, 1.1, low) * 1.8;
-			col += s * seen;
+		float moonlight = uMoonPower * uMoonLit;
+		float seen = uStars * (1.0 - smoothstep(0.36, 1.0, q.y)) * (1.0 - uFog)
+			* (1.0 - 0.9 * moonlight * exp(-moonDist * 3.8)) * smoothstep(moonR, moonR * 1.3, moonDist)
+			* (1.0 - there) * exp(-mid * 4.5) * (1.0 - 0.65 * wisp) * (1.0 - smoothstep(0.9, 1.0, uLow.x));
+		if (seen > 0.001 && uStarSize.x > 1.0) {
+			vec2 sky = vec2((px.x - 0.5 * uWin.x) / max(uWin.y, 0.5 * uWin.x), q.y);
+			vec3 milky = galaxy(sky) * (1.0 - 0.68 * moonlight);
+			vec3 pinpoints = texture2D(uStarlight, own / uStarSize).rgb;
+			col += (pinpoints * pinpoints + milky * seen) * seen;
 		}
 		// a meteor: bright at the head, the trail fading behind it
 		if (uMeteorT >= 0.0) {
@@ -307,26 +345,26 @@ void main() {
 			col = mix(col, col * (1.0 - 0.6 * (1.0 - uDay)), disc * (1.0 - hid));
 			col += moon * disc * mix(1.0, 0.42, uDay) * mix(1.0, 0.12, hid) * uMoonPower;
 		}
-		float glow = uMoonLit * (0.30 * exp(-moonDist * 26.0) + 0.07 * exp(-moonDist * 5.5));
+		float glow = uMoonLit * (0.36 * exp(-moonDist * 34.0) + 0.047 * exp(-moonDist * 6.2));
 		// haze spreads it
 		glow += uMoonLit * (uFog + veil * 0.6) * 0.16 * exp(-moonDist * 3.2);
-		col += vec3(0.72, 0.8, 1.0) * glow * moonShows * (1.0 - uDay);
+		col += vec3(0.49, 0.68, 1.0) * glow * moonShows * (1.0 - uDay);
 	}
 
 	// ---- cloud ----
 	vec3 lamp = mix(uSunCol * uSunPower, vec3(0.6, 0.68, 0.9) * uMoonPower * uMoonLit * 0.5, uByMoon);
-	float nearLight = exp(-distance(q, lightAt) * 3.6);
-	vec3 farCloud = mix(uHorizon, uCloudDark, 0.5 + 0.5 * uGloom);
+	float nearLight = exp(-distance(q, lightAt) * 4.5);
+	vec3 farCloud = mix(mix(uHorizon, uSunside, 0.75 * towards), uCloudDark, 0.26 + 0.7 * uGloom);
 	if (wisp > 0.0) {
 		// (ice cloud is thin: it's the colour of the light, and the sky shows through)
 		vec3 ice = mix(uCloudLit, uHorizon, 0.2) + lamp * nearLight * 0.5;
 		// (the highest cloud is the last the sun leaves and the first it finds)
-		ice += uGlow * (0.65 + 0.35 * towards);
-		col = mix(col, ice, wisp * 0.62);
+		ice += uGlow * (0.21 + 0.94 * towards) * (0.38 + 1.12 * q.y);
+		col = mix(col, ice, wisp * (0.52 - 0.14 * twilight));
 	}
 	// a sheet of ice across the light bends it into a ring, 22 degrees out
 	float sheetIce = uHigh.x * (1.0 - uHigh.y) * (1.0 - uHigh.z);
-	if (sheetIce > 0.05) {
+	if (sheetIce > 0.001) {
 		float ring = distance(q, lightAt) - 0.2;
 		// (sharp on the inside, fading outwards)
 		float halo = exp(-ring * ring / (ring < 0.0 ? 0.00006 : 0.0009));
@@ -349,13 +387,19 @@ void main() {
 		vec3 midCol = mix(uCloudLit, mix(uCloudDark, uCloudLit, 0.22), midShade);
 		// at either end of the day the sun's under it, and lights it from
 		// below: pink and orange, most on the sun's side of the sky
-		midCol += uGlow * (0.45 + 0.55 * towards) * (1.0 - 0.45 * mid);
+		midCol += uGlow * (0.22 + 1.08 * towards) * (1.0 - 0.74 * midShade);
 		midCol += lamp * nearLight * (1.0 - 0.6 * mid) * 0.6;
 		midCol = mix(midCol, farCloud, cloudLow * 0.75);
 		if (uFlash.z > 0.0) midCol += vec3(0.62, 0.7, 1.0) * uFlash.z * 0.2;
 		col = mix(col, midCol, (1.0 - exp(-mid * 3.2)) * 0.92);
 	}
-	if (there > 0.0) {
+	float top = 0.0;
+#ifdef RELIEF
+	if (uLow.x > 0.01 && uLow.y > 0.22) {
+		top = cloud(c * (1.0 + 0.16 * uLow.y), 1.0) * clear * smoothstep(0.22, 0.65, uLow.y);
+	}
+#endif
+	if (there + top > 0.0) {
 		// what gets through the cloud between here and the light...
 		float light = exp(-thick * mix(2.3, 3.6, uGloom));
 		// ...and through this bit of it: we're underneath, so the thick
@@ -373,8 +417,7 @@ void main() {
 		// higher up is the same shapes seen a little further off: where
 		// that shows past the edge of the base, it's the cloud's side, and
 		// it's in the light. The base itself is in its own shade.
-		if (uLow.y > 0.3) {
-			float top = cloud(c * (1.0 + 0.16 * uLow.y), 0.0) * clear;
+		if (top > 0.0) {
 			float flank = (1.0 - exp(-top * 5.0)) * (1.0 - solid);
 			vec3 flankCol = mix(shade, uCloudLit, 0.55 + 0.45 * exp(-thick * 2.0));
 			cloudCol *= mix(1.0, 0.84, there * uLow.y);
@@ -386,14 +429,15 @@ void main() {
 		// a sky that's all cloud isn't all one grey: darker where it's deeper
 		if (uLow.x > 0.85) {
 			float belly = fbm3(c * 0.5 + uDrift * 0.8 + 9.0);
-			cloudCol *= mix(1.0, 0.66 + 0.62 * belly, smoothstep(0.85, 1.0, uLow.x));
+			float billow = fbm3(c * 3.2 + uDrift * 3.3);
+			cloudCol *= mix(1.0, 0.35 + 0.94 * belly + 0.32 * billow, smoothstep(0.85, 1.0, uLow.x));
 		}
 		// thin cloud near the light glows with it
-		cloudCol += uGlow * 0.3 * towards * (1.0 - 0.7 * there);
+		cloudCol += uGlow * (0.16 + 0.84 * towards) * (0.12 + 1.12 * light) * (1.0 - uGloom);
 		// (not through a storm's worth of it, though)
 		cloudCol += lamp * nearLight * (1.0 - there * 0.75) * (1.0 - veil * 0.5) * 0.85 * (1.0 - 0.85 * uGloom);
 		// and far cloud goes the colour of the far sky
-		cloudCol = mix(cloudCol, farCloud, cloudLow * 0.7);
+		cloudCol = mix(cloudCol, farCloud, min(0.88, cloudLow * 1.15));
 		// lightning lights it from inside: brightest round where the bolt
 		// left it, the thin parts more than the thick, and all of it a little
 		if (uFlash.z > 0.0) {
@@ -418,11 +462,23 @@ void main() {
 	// ---- the sun ----
 	if (uSunPower > 0.001) {
 		float d = distance(q, uSun);
-		float r = 0.02;
+		float r = 0.013;
 		float disc = 1.0 - smoothstep(r * 0.85, r * 1.2, d);
-		float glare = 0.5 * exp(-d * 24.0) + 0.3 * exp(-d * 5.5) + 0.12 * exp(-d * 1.5);
-		// behind cloud the disc goes first, then the glare
-		col += uSunCol * (disc * 6.0 * sunShows * sunShows + glare * mix(sunShows, 1.0, 0.12) * uSunPower);
+		float glare = 2.4 * exp(-d * 48.0) + 0.7 * exp(-d * 13.0) + 0.22 * exp(-d * 3.6);
+		float showing = exp(-(there + top) * 5.0 - mid * 3.2) * (1.0 - lid);
+		float beam = smoothstep(0.02, 0.64, showing) * (1.0 - uFog);
+		col += uSunCol * (disc * 5.0 * beam * uSunPower + glare * mix(sunShows, uSunPower * beam, 0.42) * (0.3 + 0.7 * beam));
+		col += uGlow * exp(-d * 4.2) * (1.0 - 0.88 * uGloom) * (0.32 + showing);
+	}
+
+	if (uRain.x > 0.001) {
+		float fall = q.x - uRain.y * q.y + uDrift.x * 0.58;
+		float bank = fbm3(vec2(fall * 4.7, q.y * 1.85 + uDrift.y));
+		float streak = fbm3(vec2(fall * 38.0 + bank * 0.65, 2.8 * q.y - uTime * 0.21));
+		float density = smoothstep(0.16, 0.95, 0.74 * bank + 0.26 * streak);
+		float mist = min(1.0, uRain.x * 0.72) * (0.12 + 0.62 * density) * smoothstep(0.13, 0.9, q.y);
+		vec3 silver = mix(vec3(0.032, 0.052, 0.1), vec3(0.32, 0.41, 0.5), uDay);
+		col = mix(col, silver + vec3(0.62, 0.7, 1.0) * uFlash.z * exp(-distance(q, uFlash.xy) * 1.7), mist);
 	}
 
 	// ---- under the horizon: the far haze, whatever colour that is ----
@@ -431,10 +487,7 @@ void main() {
 	// more cloud, too far off to make out, which is the haze's colour.)
 	float under = smoothstep(HORIZON * 0.8, HORIZON * 1.1, q.y);
 	under = max(under, (1.0 - clear) * smoothstep(0.55, 0.95, uCover));
-	if (under > 0.0) {
-		vec3 haze = mix(uHorizon, mix(uCloudDark, uCloudLit, 0.3), uCover);
-		col = mix(col, haze, under);
-	}
+	col = mix(col, haze, under);
 
 	// ---- fog ----
 	if (uFog > 0.0) {
@@ -450,7 +503,8 @@ void main() {
 
 	// a soft shoulder instead of clipping, then onto the screen
 	col = min(col, 0.75) + 0.25 * (1.0 - exp(-max(col - 0.75, 0.0) / 0.25));
-	col = pow(max(col, 0.0), vec3(1.0 / 2.2));
+	col = max(col, 0.0);
+	col = mix(col * 12.92, 1.055 * pow(col, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), col));
 	// (grain, a level's worth, or the night's long gradients band)
 	col += (hash(gl_FragCoord.xy) - 0.5) / 255.0 * 1.6;
 	gl_FragColor = vec4(col, 1.0);
@@ -459,6 +513,7 @@ void main() {
 
 const UNIFORMS = [
 	"uSize",
+	"uStarSize",
 	"uWin",
 	"uLeft",
 	"uScale",
@@ -482,6 +537,7 @@ const UNIFORMS = [
 	"uMid",
 	"uHigh",
 	"uWind",
+	"uRain",
 	"uGlow",
 	"uGloom",
 	"uFog",
@@ -498,9 +554,16 @@ const UNIFORMS = [
  * through it, and so on). Null if there's no WebGL, or the shader won't
  * build.
  */
-export function createGlSky(defines: string): SkyRenderer | null {
+export function createGlSky(defines: string, requested: PredefinedColorSpace): SkyRenderer | null {
 	const canvas = document.createElement("canvas");
 	let gl: WebGLRenderingContext | null = null;
+	let skyProgram: WebGLProgram;
+	let starProgram: WebGLProgram;
+	let starView: WebGLUniformLocation | null;
+	let extent: WebGLUniformLocation | null;
+	let starBuffer: WebGLBuffer | null;
+	let starTarget: WebGLFramebuffer;
+	let starW = 0, starH = 0;
 	let where: Partial<Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>> = {};
 
 	const build = () => {
@@ -512,6 +575,13 @@ export function createGlSky(defines: string): SkyRenderer | null {
 			powerPreference: "low-power",
 		});
 		if (!gl) return false;
+		if (requested === "display-p3" && "drawingBufferColorSpace" in gl) {
+			try {
+				gl.drawingBufferColorSpace = requested;
+			} catch {
+				// The default drawing buffer is sRGB.
+			}
+		}
 		const compile = (type: number, source: string) => {
 			const shader = gl!.createShader(type)!;
 			gl!.shaderSource(shader, source);
@@ -522,17 +592,45 @@ export function createGlSky(defines: string): SkyRenderer | null {
 			}
 			return shader;
 		};
-		const vs = compile(gl.VERTEX_SHADER, VERTEX);
-		const fs = compile(gl.FRAGMENT_SHADER, defines + FRAGMENT);
-		if (!vs || !fs) return false;
-		const program = gl.createProgram()!;
-		gl.attachShader(program, vs);
-		gl.attachShader(program, fs);
-		gl.linkProgram(program);
-		if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-			console.warn("sky:", gl.getProgramInfoLog(program));
-			return false;
-		}
+		const link = (vertex: string, fragment: string) => {
+			const vs = compile(gl!.VERTEX_SHADER, vertex);
+			const fs = compile(gl!.FRAGMENT_SHADER, fragment);
+			if (!vs || !fs) return null;
+			const program = gl!.createProgram()!;
+			gl!.attachShader(program, vs);
+			gl!.attachShader(program, fs);
+			// Separate attribute slots let both passes retain their vertex pointers.
+			if (vertex === VERTEX) gl!.bindAttribLocation(program, 0, "aPos");
+			else {
+				gl!.bindAttribLocation(program, 1, "point");
+				gl!.bindAttribLocation(program, 2, "tint");
+			}
+			gl!.linkProgram(program);
+			if (!gl!.getProgramParameter(program, gl!.LINK_STATUS)) {
+				console.warn("sky:", gl!.getProgramInfoLog(program));
+				return null;
+			}
+			return program;
+		};
+		const program = link(VERTEX, defines + FRAGMENT);
+		const points = link(STAR_VERTEX, STAR_FRAGMENT);
+		if (!program || !points) return false;
+		skyProgram = program;
+		starProgram = points;
+		extent = gl.getUniformLocation(points, "extent");
+		starView = gl.getUniformLocation(points, "view");
+		starBuffer = null;
+		starW = starH = 0;
+		const starlight = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, starlight);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		starTarget = gl.createFramebuffer()!;
+		gl.bindFramebuffer(gl.FRAMEBUFFER, starTarget);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, starlight, 0);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 		gl.useProgram(program);
 		gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 		// (one triangle that covers the lot)
@@ -559,19 +657,58 @@ export function createGlSky(defines: string): SkyRenderer | null {
 	canvas.addEventListener("webglcontextrestored", onRestored);
 
 	const lin3 = (name: (typeof UNIFORMS)[number], c: Rgb) =>
-		gl!.uniform3f(where[name]!, linear(c[0]), linear(c[1]), linear(c[2]));
+		gl!.uniform3f(where[name]!, c[0], c[1], c[2]);
 
 	return {
 		canvas,
 		backend: "webgl",
+		get colorSpace() { return gl?.drawingBufferColorSpace ?? "srgb"; },
 		alive: () => ok,
 
 		draw(f: Frame) {
 			if (!gl || !ok) return false;
 			const u = where;
 			const { look, nums } = f;
+			const scale = canvas.width / f.cssW;
+			const starry = starsVisible(look, nums);
+			const sw = starry ? canvas.width : 1;
+			const sh = starry ? Math.min(canvas.height, Math.ceil(f.winH * scale)) : 1;
+			if (sw !== starW || sh !== starH) {
+				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sw, sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+				starW = sw;
+				starH = sh;
+			}
+			if (starry) {
+				const list = stars();
+				if (!starBuffer) {
+					starBuffer = gl.createBuffer();
+					gl.bindBuffer(gl.ARRAY_BUFFER, starBuffer);
+					gl.bufferData(gl.ARRAY_BUFFER, list, gl.STATIC_DRAW);
+					gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
+					gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16);
+				}
+				gl.useProgram(starProgram);
+				gl.bindFramebuffer(gl.FRAMEBUFFER, starTarget);
+				gl.viewport(0, 0, sw, sh);
+				gl.clear(gl.COLOR_BUFFER_BIT);
+				gl.enable(gl.BLEND);
+				gl.blendFunc(gl.ONE, gl.ONE);
+				gl.disableVertexAttribArray(0);
+				gl.enableVertexAttribArray(1);
+				gl.enableVertexAttribArray(2);
+				gl.uniform4f(extent, sw, sh, f.winW, f.winH);
+				gl.uniform4f(starView, f.left, scale, f.clock, nums.windy);
+				gl.drawArrays(gl.POINTS, 0, list.length / 8);
+				gl.disableVertexAttribArray(1);
+				gl.disableVertexAttribArray(2);
+				gl.enableVertexAttribArray(0);
+				gl.disable(gl.BLEND);
+				gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+				gl.useProgram(skyProgram);
+			}
 			gl.viewport(0, 0, canvas.width, canvas.height);
-			gl.uniform2f(u.uSize!, f.cssW, f.cssH);
+			gl.uniform2f(u.uStarSize!, sw, sh);
+			gl.uniform2f(u.uSize!, canvas.width, canvas.height);
 			gl.uniform2f(u.uWin!, f.winW, f.winH);
 			gl.uniform1f(u.uLeft!, f.left);
 			gl.uniform1f(u.uScale!, canvas.width / f.cssW);
@@ -598,6 +735,7 @@ export function createGlSky(defines: string): SkyRenderer | null {
 			gl.uniform2f(u.uMid!, nums.midCover, nums.midCells);
 			gl.uniform3f(u.uHigh!, nums.highCover, nums.fibre, nums.grain);
 			gl.uniform1f(u.uWind!, nums.windy);
+			gl.uniform2f(u.uRain!, nums.rain, nums.slant);
 			gl.uniform1f(u.uGloom!, nums.gloom);
 			gl.uniform1f(u.uFog!, nums.fog);
 			gl.uniform1f(u.uStars!, look.stars);

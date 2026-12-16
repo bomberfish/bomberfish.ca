@@ -4,7 +4,7 @@
 
 export type Rgb = [number, number, number];
 
-/** A scene's colours and lights. Colours are sRGB, 0-255. */
+/** A scene's colours and lights. Authored in sRGB, 0–255. Converted to linear light in the canvas gamut for Frame. */
 export interface Look {
 	zenith: Rgb;
 	horizon: Rgb;
@@ -43,6 +43,8 @@ export interface Numbers {
 	fibre: number;
 	grain: number;
 	windy: number;
+	rain: number;
+	slant: number;
 	gloom: number;
 	fog: number;
 	day: number;
@@ -85,6 +87,7 @@ export interface Frame {
 export interface SkyRenderer {
 	readonly canvas: HTMLCanvasElement;
 	readonly backend: "webgl" | "webgpu";
+	readonly colorSpace: PredefinedColorSpace;
 	/** False once it can't draw any more (its context's gone). */
 	alive(): boolean;
 	/**
@@ -98,7 +101,12 @@ export interface SkyRenderer {
 
 /** The picture's layout, which index.ts (the sun and moon) and both sets of shaders share. */
 export const HORIZON = 1.04; // of the window's height, from its top
-export const CLOUD_END = 0.8; // the cloud's thinned out to nothing by here
+export const CLOUD_END = 0.99; // the cloud's thinned out to nothing by here
+
+/** Use the same cutoff for the night resolution and the star textures. */
+export function starsVisible(look: Look, nums: Numbers) {
+	return look.stars > 0.01 && nums.lowCover < 0.99 && nums.fog < 0.97;
+}
 
 /**
  * Where a point of the picture (window-heights from the canvas's top left)
@@ -107,13 +115,42 @@ export const CLOUD_END = 0.8; // the cloud's thinned out to nothing by here
  * lightning struck) and needn't be worked out per pixel.
  */
 export function cloudAt(qx: number, qy: number, winW: number, winH: number): [number, number] {
-	const up = Math.max(0, 1 - qy / CLOUD_END) ** (1 / 0.72);
-	const el = Math.max(up, 0.02) * Math.PI * 0.36;
-	const span = ((50 * Math.PI) / 180) * Math.min(1.25, Math.max(0.45, winW / winH / 1.6));
-	const az = ((qx * winH) / winW - 0.5) * 2 * span;
-	const k = (Math.cos(el) / (Math.sin(el) + 0.16)) * 1.9;
-	return [Math.sin(az) * k, Math.cos(az) * k];
+	// A tilted view of a horizontal plane. Bound the distance just
+	// beyond the visible haze, including for a sun below the horizon.
+	const depth = 1 / (1.095 - Math.min(qy, CLOUD_END));
+	return [(qx - (0.5 * winW) / winH) * 2.36 * depth, (1.04 + 1.67 * qy) * depth];
 }
 
-// sRGB 0-255 to linear 0-1, which is what the shaders work in
-export const linear = (c: number) => (c / 255) ** 2.2;
+// Display P3 and sRGB have the same transfer curve. Work in linear
+// light all the way from the colour stops through the cloud passes.
+function linear(value: number) {
+	const v = value / 255;
+	return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
+export function linearLook(look: Look, space: PredefinedColorSpace): Look {
+	// At reach 0, convert sRGB to P3 with the D65 primary matrix, keeping
+	// the colour unchanged. At 1, use the same stops on the wider primaries.
+	// Keep neutrals and haze faithful, let the sky and warm light go further.
+	const colour = (rgb: Rgb, reach: number): Rgb => {
+		const [r, g, b] = rgb.map(linear);
+		if (space === "srgb") return [r, g, b];
+		const k = 1 - reach;
+		return [
+			r + k * 0.177538 * (g - r),
+			g + k * 0.033194 * (r - g),
+			b + k * (0.017083 * (r - b) + 0.072397 * (g - b)),
+		];
+	};
+	return {
+		...look,
+		zenith: colour(look.zenith, 0.75),
+		horizon: colour(look.horizon, 0.28),
+		sunside: colour(look.sunside, 0.9),
+		sun: colour(look.sun, 1),
+		cloudLit: colour(look.cloudLit, 0.5),
+		cloudDark: colour(look.cloudDark, 0.15),
+		fogTint: colour(look.fogTint, 0),
+		glow: colour(look.glow, 1),
+	};
+}
