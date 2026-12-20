@@ -183,6 +183,15 @@ function Homepage(this: FC) {
 		if (ticking) return;
 		ticking = window.setTimeout(tick, 0);
 	};
+	// (a tab that's been in the background hasn't been ticking on the turn of
+	// each second: the browser runs its timers rarely there, so what's on
+	// screen is behind by the time it's come back. On coming back to it, the
+	// time's put right at once, and the ticks go on from there)
+	const onVisibility = () => {
+		if (document.visibilityState !== "visible") return;
+		window.clearTimeout(ticking);
+		ticking = window.setTimeout(tick, 0);
+	};
 
 	// ...and on a phone, where the top of the page is a start screen's tiles
 	// (.home-start, below), the weather has one: the picture for it, the
@@ -227,6 +236,7 @@ function Homepage(this: FC) {
 		sayWeather();
 		startClock();
 		window.addEventListener("weatherchange", sayWeather);
+		document.addEventListener("visibilitychange", onVisibility);
 	};
 
 	const [lead, ...otherPosts] = latestPosts;

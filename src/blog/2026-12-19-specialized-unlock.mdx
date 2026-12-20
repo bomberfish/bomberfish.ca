@@ -1,0 +1,89 @@
+export const title = "Breaking the law with Claude Opus 4.6"
+export const description = "A journey through hacking my e-bike's speed limit by reverse-engineering Specialized's proprietary dealer tools."
+export const tags = ["Writeup"]
+export const image = "/blog-images/turbo-system-schematics.png"
+
+## Preamble
+
+This is a very old blogpost that I intended to publish in mid-October. Since they recently upped the safety guardrails on poor Opus 4.6, I figured I'd put this blogpost out to show off what it was capable of in its prime. This post is admittedly very unpolished, but I just wanted to get it out there. I've since published the project's [source code](https://github.com/bomberfish/despecialized), and you can also just use it [here](https://bomberfish.github.io/despecialized/). So without further ado, enjoy the blogpost!
+
+---
+
+Recently, I bought a Specialized Turbo Vado 2 5.0. It's a really nice bike, it really is. The only issue: I live in Canada, and federal law here limits e-bikes to 32km/h. I mean sure, that isn't crazy, except for the fact that the bike literally starts to slow down when I reach that speed while coasting. If I was on my analog bike, I'd be going faster. What kind of draconian nonsense is that?! 
+
+Down south in the US, this exact same bike is a Class 3 e-bike, which means it can go as fast as 45km/h. Hell, mine literally came with a label that said so! So naturally, I did what any reasonable nerd would do: hack it to raise that limit.
+
+## A bird's eye view of your average Specialized e-bike
+![System schematics for Turbo Vado/Como bikes with IGH and wired radar](/blog-images/turbo-system-schematics.png)
+Here's a general diagram for how all the pieces fit together, courtesy of Specialized themselves.
+- MasterMind: the HMI (human-machine interface), powered by a Nordic MCU (specifically, the NRF52840 as per the photos in the FCC filing)
+- Battery and Motor: not really relevant here, but the motor has firmware and thats kinda important
+- Speed Sensor: A hall-effect sensor that measures the speed of the wheel. this is what the bike uses to determine when to cut power.
+
+## Current unlock methods
+
+I'm *obviously* not the first person to be peeved by this. There's already tons of solutions on the market for my exact problem. Only problem is, they're all super-invasive hardware mods. If I walk back into the bike shop for a tune-up they're probably going to be pissed to see one of these things jigged up. Both popular solutions, namely the Velociraptor and Speedbox, alter the speed sensor's readbacks. 
+
+There's also the Planet3 which literally attaches a planetary gear and move the speed sensor onto it. Quite literally the Levociraptor but with more moving parts to take care of (yikes!)
+
+## The theory
+
+Realistically, if I can communicate with the bike and get it into some kind of service/engineering/factory mode, I could change the region settings to get the maximum possible speed, which would be the American limits.
+
+## Pointing the token cannon at my bike
+
+My first instinct was to poke at the official consumer-facing Specialized app, which connects to the bike via Bluetooth. So, I set up a workspace and pointed Opus 5.5 at the APK. It started taking a look at it, and then...
+
+![Claude Code notification stating that Opus 5.5's safeguards flagged the session for cybersecurity reasons](/blog-images/cyber-flag.webp)
+
+Yeah, it's clear that 5.5 isn't going to help me. So, I switched to Opus 4.6, a model with a reputation for having virtually no guardrails around offensive tasks like these.
+
+## BLE: The thing you're meant to touch
+
+The app had a library called libturbo-core.so, which handled the BLE connection. The messages were encrypted based on a key derived from the user account. There was some [prior art](https://github.com/JamieMagee/specialized-turbo) on the protocol, but in the end it proved a dead-end for our purposes.
+
+## A better way in?
+
+I was gonna call it quits before I noticed something rather peculiar on the speedometer display: a USB-C port, hiding under a rubber flap. Plugging it into my computer, it enumerated with... a Nordic Semi VID?! Do we have a direct path to the microcontroller?!
+
+## Obtaining the dealer tools
+
+Through some advanced googling, I managed to obtain a copy of Turbo Studio from 2022 that was just sitting on a public-facing download server. Turbo Studio is Specialized's *proprietary* dealer-only diagnostic tool. Weirdly, just brute-force guessing filenames net me the latest version. Now, of course. I'm not going to provide links here, not because I'm a considerate person who respects intellectual property, but rather because I don't want them to take it off that server if I ever want a newer version.
+
+## Throwing everything into IDA
+
+The obvious next step was giving Claude a way to start digging into Turbo Studio. So of course, I gave it a cracked copy of IDA Pro, and the [official MCP server](https://github.com/HexRaysSA/ida-mcp). 
+ 
+## Wait, who the hell is Dayton?
+
+While Claude was poking around the disassembly, it kept finding strings relating to "Dayton". Now of course as anyone would, I dug deeper.
+
+Turns out, [Dayton Industrial](http://dayton.co.hk/) is probably the company that makes the MasterMind. They state they make e-bike HMIs "under various ODM/OEM brand names that are widely used by world champions, serious athletes and recreational sportsmen" (read: Specialized)
+
+The most damning proof is the fact that the [FCC filings](https://fccid.io/o4gtcdw2) for the MasterMind TCD are filed under Dayton's grantee code.
+  
+## Speed limit values
+
+After a while, Opus 4.6 managed to find the values that controlled the region and therefore speed class. So, it'd surely just be as easy as changing it, right?
+
+## The hard motor firmware limit
+
+Unfortunately, after I applied the new speed change, nothing happened. The bike capped out. It turns out the motor firmware has a hard limit of 33km/h, and I'm so not in the mood to try and mess with it, especially since I'd need to take apart most of the bike. But just as I was about to throw in the towel...
+
+## Levociraptor-in-firmware-only?
+
+I really wish it didn't come to this. There's a writable configuration value that changes the wheel circumference value used to calculate the speed. As I mentioned earlier while going over the current hardware mods, this messes with the speedometer. I had Opus run the calculations for which circumference to use for my bike, applied it, and hoped for the best.
+
+## Taking it for a spin
+
+After applying the new circumference, I took the bike for a spin and it was definitely faster despite still showing that it capped off. Checked it on a mobile speedometer and it did in fact check out as the desired 45km/h. Mission accomplished.
+
+## Conclusion
+
+So yeah, that's how it all went down. Did I just admit to committing multiple crimes in excruciating detail? Probably. But hey, at least I can ride my bike 10km/h faster now. After all, you only live once, right?
+<br/>
+{/*section scrapped, they put my goat on house arrest
+## Addendum: Opus 4.6 being whimsical
+
+Opus 4.6 is a very interesting model. It's from a time before Anthropic was scared to death about misuse, so there's barely any guardrails. It also acts and speaks in a really interesting way, almost acting like a human when it reaches a milestone. Overall really adorable model. Consider me totally one-shotted.
+- insert screenshots of: "WE'RE IN!" and "WE GOT A RESPONSE!"*/}

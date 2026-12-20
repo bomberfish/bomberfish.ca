@@ -97,6 +97,37 @@ export const projects = [
 		{ icon: "landscape", color: "red" }
 	),
 	new ProjectCardDetails(
+		undefined,
+		"despecialized",
+		"Browser-based alternative to Specialized's Turbo Studio",
+		"despecialized is an unofficial, browser-based alternative to Specialized's dealer software (Turbo Studio) for Turbo e-bikes with the MasterMind TCD-W 2 display. It talks to the display over USB-C with WebHID, so you can service your own bike without a dealer account: an overview with diagnostics, battery health, ride settings with JSON backup and restore, and motor calibration. The assist cutoff can be raised via the wheel circumference method, and a command console with low-level motor writes sits behind an expert mode. It's tested on a 2026 Turbo Vado 2 5.0 only.",
+		2026,
+		2026,
+		[
+			{
+				name: "Try it out",
+				url: "https://bomberfish.github.io/despecialized/",
+				icon: "globe",
+			},
+			{
+				name: "GitHub",
+				url: "https://github.com/bomberfish/despecialized",
+				icon: "code",
+			},
+			{
+				name: "Writeup",
+				url: "https://bomberfish.ca/blog/specialized-unlock",
+				icon: "article",
+			},
+		],
+		false,
+		undefined,
+		undefined,
+		undefined,
+		true,
+		{ icon: "electric_bike", color: "green" }
+	),
+	new ProjectCardDetails(
 		"vortex.webp",
 		"vortex",
 		"Desktop viewer for the AT Protocol firehose",
